@@ -86,12 +86,11 @@ architecture arch of cpu_datacache is
    signal fillAddr         : unsigned(31 downto 0) := (others => '0');
 
    -- data
-   signal tag_read_addr_1x : unsigned(8 downto 0) := (others => '0');
-   signal tag_read_addr_2x : unsigned(8 downto 0) := (others => '0');
-   
    signal ram_grant_2x     : std_logic := '0';
-   signal cache_addr_a     : unsigned(9 downto 0) := (others => '0');
+   signal fill_word        : std_logic := '0';
    signal cache_wr_a       : std_logic;
+   signal cache_fill       : std_logic;
+   signal cache_commit     : std_logic;
    
    signal cache_address_b  : std_logic_vector(9 downto 0);
    signal cache_data_b     : std_logic_vector(63 downto 0);
@@ -211,28 +210,19 @@ begin
   
    --------- data
    
-   process (clk1x)
-   begin
-      if rising_edge(clk1x) then
-         tag_read_addr_1x <= tag_read_addr(12 downto 4);
-      end if;
-   end process;
-   
    process (clk2x)
    begin
       if rising_edge(clk2x) then
-      
-         tag_read_addr_2x <= tag_read_addr_1x;
       
          if (ram_grant = '1'and ram_active = '1') then
             ram_grant_2x <= '1';
          end if;
          
          if (ram_grant = '1') then
-            cache_addr_a <= tag_read_addr_2x & "0";
+            fill_word <= '0';
          elsif (ddr3_DOUT_READY = '1') then
-            cache_addr_a <= cache_addr_a + 1;
-            if (ram_grant_2x = '1' and cache_addr_a(0) = '1') then
+            fill_word <= not fill_word;
+            if (ram_grant_2x = '1' and fill_word = '1') then
                ram_grant_2x <= '0';
             end if;
          end if;
@@ -242,28 +232,28 @@ begin
 
    cache_wr_a    <= ram_grant_2x and ddr3_DOUT_READY;
 
-   gcache: for i in 0 to 7 generate
-   begin
-      icache: entity work.dpram
-      generic map 
-      ( 
-         addr_width  => 10,
-         data_width  => 8
-      )
-      port map
-      (
-         clock_a     => clk2x,
-         address_a   => std_logic_vector(cache_addr_a),
-         data_a      => ddr3_DOUT(((i * 8) + 7) downto (i*8)),
-         wren_a      => cache_wr_a,
-         
-         clock_b     => clk93,
-         address_b   => cache_address_b,
-         data_b      => cache_data_b(((i * 8) + 7) downto (i*8)),
-         wren_b      => cache_we_b and cache_be_b(i),
-         q_b         => cache_q_b(((i * 8) + 7) downto (i*8))
-      );
-   end generate;
+   -- ram_done must come after two clk93 edges have seen both fill words; nothing checks that against the real memory mux
+   cache_fill    <= '1' when (state = FILL) else '0';
+   cache_commit  <= '1' when (state = FILL and ram_done = '1') else '0';
+
+   icache: entity work.dcache_data
+   port map
+   (
+      clock       => clk93,
+      
+      fill_clock  => clk2x,
+      fill_wren   => cache_wr_a,
+      fill_word   => fill_word,
+      fill_data   => ddr3_DOUT,
+      
+      fill_active => cache_fill,
+      fill_commit => cache_commit,
+      address     => cache_address_b,
+      data        => cache_data_b,
+      byteena     => cache_be_b,
+      wren        => cache_we_b,
+      q           => cache_q_b
+   );
    
    cache_address_b <= std_logic_vector(tag_read_addr(12 downto 3)) when (state /= IDLE) else 
                       std_logic_vector(tag_addr_1(12 downto 3)) when (ce_fetch = '0' or write_ena = '1') else 

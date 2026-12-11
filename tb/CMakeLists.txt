@@ -50,3 +50,22 @@ add_ram_tdp_test(ram_tdp                      5 16)         # 64DD sectors, RSP 
 add_ram_tdp_mixed_test(ram_tdp_mixed_32_8     4 32 6  8 1)  # PIF RAM, EEPROM
 add_ram_tdp_mixed_test(ram_tdp_mixed_32_16    5 32 6 16 1)  # save sector buffer, flash page
 add_ram_tdp_mixed_test(ram_tdp_mixed_64be_32  4 64 5 32 8)  # RSP IMEM
+
+# dcache_data with the CPU clock and the fill clock in the given half-periods, the fill clock
+# leading by `fill_phase` ticks. `held_min` below 2 commits too early and expects the module to object.
+function(add_dcache_data_test name clock_half fill_half fill_phase held_min)
+    add_executable(tb_${name} tb_dcache_data.cpp)
+    target_compile_definitions(tb_${name} PRIVATE VL_USER_STOP
+        TB_CLOCK_HALF=${clock_half} TB_FILL_HALF=${fill_half} TB_FILL_PHASE=${fill_phase} TB_HELD_MIN=${held_min})
+    verilate(tb_${name} TOP_MODULE dcache_data PREFIX Vdcache
+        SOURCES ${CMAKE_SOURCE_DIR}/rtl/dcache_data.sv ${CMAKE_SOURCE_DIR}/rtl/ram_tdp.sv
+        VERILATOR_ARGS -Wall -O3 --assert)
+    add_test(NAME ${name} COMMAND tb_${name})
+endfunction()
+
+add_dcache_data_test(dcache_data_ddr3_clocks    4 3 0 2)  # 93.75 MHz CPU, 125 MHz fill, edges meet every 32 ns
+add_dcache_data_test(dcache_data_faster_fill    7 3 0 2)  # fill clock unrelated and faster
+add_dcache_data_test(dcache_data_slower_fill    3 5 0 2)  # fill clock slower
+add_dcache_data_test(dcache_data_offset_fill    4 3 1 2)  # edges never meet
+add_dcache_data_test(dcache_data_early_commit   4 3 0 1)  # commit one edge early: the module must stop it
+add_dcache_data_test(dcache_data_unseen_commit  4 3 1 0)  # commit before any edge saw the second word
