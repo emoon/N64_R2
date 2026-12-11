@@ -1,7 +1,5 @@
 # Agent instructions
 
-`TASKS.md` is the bring-up checklist for this port. Read it first and keep it ticked.
-
 ## CodeScene
 
 Applies to the C++ code (the Verilator testbenches in `tb/`). CodeScene does not cover the SystemVerilog or VHDL sources yet, so do not run it on those.
