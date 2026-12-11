@@ -1,15 +1,20 @@
 // The N64 core as the R2 platform sees it. The platform (replay_common, targets/R2/top/R2_top.sv) owns
 // every pin and PLL and gives the block its clocks; the block returns video and audio and is driven
-// by the HPS through the platform's register window (r2_n64_regs.sv, map in r2_n64_pkg.sv).
+// by the HPS through the platform's register window (r2_n64_regs.sv, map in r2_n64_pkg.sv, and
+// n64_hram_regs.sv, map in n64_hram_regs_pkg.sv).
 //
 // Clocks: i_clk_1x 62.5 MHz, i_clk_93 93.75 MHz and i_clk_2x 125 MHz must come from one PLL with
 // aligned edges (2 : 3 : 4). i_clk_vid is the video clock (48.68 MHz for NTSC) and has no relation
-// to them, and neither has the host clock.
+// to them, and neither have the host clock and the HyperRAM clock.
 //
-// Not connected yet: memory (r2_n64_mem_standin.sv until the HyperRAM controller exists), saves,
-// 64DD, the real time clock (the core reads all zeroes, which is not a valid date), the field flag
-// of interlaced video (every field leaves as a frame of its own), mouse, keyboard and SNAC. The
-// debug switches of n64top are fixed at the values the MiSTer menu has after a reset.
+// Memory: RDRAM and the cartridge side memories are in the four HyperRAM chips (n64_hram_mem.sv).
+// The block gets the 200 MHz HyperRAM clock and a capture clock of the same frequency whose phase
+// it selects with o_hram_cap_sel; the pad cells are the platform's.
+//
+// Not connected yet: saves, 64DD, the real time clock (the core reads all zeroes, which is not a
+// valid date), the field flag of interlaced video (every field leaves as a frame of its own),
+// mouse, keyboard and SNAC. The debug switches of n64top are fixed at the values the MiSTer menu
+// has after a reset.
 module R2_N64_Block
     import r2_n64_pkg::*;
 (
@@ -17,7 +22,9 @@ module R2_N64_Block
     input  logic        i_clk_93,
     input  logic        i_clk_2x,
     input  logic        i_clk_vid,
-    input  logic        i_pll_locked,   // all four clocks are stable
+    input  logic        i_clk_hram,     // 200 MHz
+    input  logic        i_clk_hram_cap, // 200 MHz, phase o_hram_cap_sel x 45 degrees behind i_clk_hram
+    input  logic        i_pll_locked,   // all clocks are stable
 
     // register window (host clock)
     input  logic        i_clk_host,
@@ -36,7 +43,25 @@ module R2_N64_Block
 
     // audio (i_clk_vid, where the core's audio output stage runs): signed, half of full scale
     output logic [23:0] o_audio_l,
-    output logic [23:0] o_audio_r
+    output logic [23:0] o_audio_r,
+
+    // HyperRAM chips 0 to 3, pad side (i_clk_hram): the two values of a DDR pair per clock. The
+    // chip clock runs in the clocks with o_hram_clk_active high. Inputs come from DDR input
+    // registers on i_clk_hram_cap.
+    output logic [1:0]       o_hram_cap_sel,
+    output logic [3:0]       o_hram_clk_active,
+    output logic [3:0]       o_hram_cs_op0_n,
+    output logic [3:0]       o_hram_cs_op1_n,
+    output logic [3:0][15:0] o_hram_dq_op0,
+    output logic [3:0][15:0] o_hram_dq_op1,
+    output logic [3:0]       o_hram_dq_oe,
+    input  logic [3:0][15:0] i_hram_dq_ip0,
+    input  logic [3:0][15:0] i_hram_dq_ip1,
+    output logic [3:0][1:0]  o_hram_dm_op0,
+    output logic [3:0][1:0]  o_hram_dm_op1,
+    output logic [3:0]       o_hram_dm_oe,
+    input  logic [3:0][1:0]  i_hram_dm_ip0,
+    input  logic [3:0][1:0]  i_hram_dm_ip1
 );
 
     //
@@ -45,27 +70,32 @@ module R2_N64_Block
     //
     wire rst_async = i_rst_host | ~i_pll_locked;
 
-    logic [1:0] rst_host_sr;
-    logic [1:0] rst_core_sr;
-    wire        rst_host = rst_host_sr[1];
-    wire        rst_core = rst_core_sr[1];
+    logic rst_host, rst_core, rst_mem, rst_hram, rst_cap_rise, rst_cap;
 
-    always_ff @(posedge i_clk_host or posedge rst_async) begin
-        if (rst_async) rst_host_sr <= 2'b11;
-        else           rst_host_sr <= {rst_host_sr[0], 1'b0};
-    end
+    n64_reset_sync u_rst_host (.i_clk(i_clk_host),     .i_rst_async(rst_async), .o_rst(rst_host));
+    n64_reset_sync u_rst_core (.i_clk(i_clk_1x),       .i_rst_async(rst_async), .o_rst(rst_core));
+    n64_reset_sync u_rst_mem  (.i_clk(i_clk_2x),       .i_rst_async(rst_async), .o_rst(rst_mem));
+    n64_reset_sync u_rst_hram (.i_clk(i_clk_hram),     .i_rst_async(rst_async), .o_rst(rst_hram));
+    n64_reset_sync u_rst_cap  (.i_clk(i_clk_hram_cap), .i_rst_async(rst_async), .o_rst(rst_cap_rise));
 
-    always_ff @(posedge i_clk_1x or posedge rst_async) begin
-        if (rst_async) rst_core_sr <= 2'b11;
-        else           rst_core_sr <= {rst_core_sr[0], 1'b0};
-    end
+    // the capture side of the memory works on the falling edge
+    always_ff @(negedge i_clk_hram_cap) rst_cap <= rst_cap_rise;
 
     //
-    // registers: the first 256 bytes of the window, the rest reads 0 and ignores writes
+    // registers: the first 256 bytes of the window, the rest reads 0 and ignores writes.
+    // 0x40..0x5F are the HyperRAM registers on the host clock, the rest are the core's.
     //
-    wire         regs_sel = i_addr[11:8] == 4'h0;
+    wire         regs_sel      = i_addr[11:8] == 4'h0;
+    wire         hram_regs_sel = regs_sel && i_addr[7:5] == 3'b010;
+    wire         core_regs_sel = regs_sel && !hram_regs_sel;
     logic [31:0] regs_rdata;
-    assign o_rdata = regs_sel ? regs_rdata : 32'd0;
+    logic [31:0] hram_regs_rdata;
+
+    always_comb begin
+        o_rdata = 32'd0;
+        if (core_regs_sel) o_rdata = regs_rdata;
+        if (hram_regs_sel) o_rdata = hram_regs_rdata;
+    end
 
     ctrl_t      ctrl;
     sys_t       sys;
@@ -77,7 +107,7 @@ module R2_N64_Block
         .i_clk_host  (i_clk_host),
         .i_rst_host  (rst_host),
         .i_addr      (i_addr[7:0]),
-        .i_we        (i_we & regs_sel),
+        .i_we        (i_we & core_regs_sel),
         .i_wdata     (i_wdata),
         .o_rdata     (regs_rdata),
         .i_pll_locked(i_pll_locked),
@@ -94,7 +124,7 @@ module R2_N64_Block
     always_ff @(posedge i_clk_1x) core_reset <= rst_core | ctrl.reset;
 
     //
-    // memory (stand-in)
+    // memory
     //
     logic        ddr3_busy;
     logic [63:0] ddr3_dout;
@@ -115,8 +145,50 @@ module R2_N64_Block
     logic        sdram_done;
     logic [31:0] sdram_rdata;
 
-    r2_n64_mem_standin u_mem (
+    logic [7:0]      hram_mr0, hram_mr4, hram_mr8;
+    logic [3:0]      hram_rlat, hram_wlat, hram_tcph;
+    logic [4:0]      hram_cap_dly;
+    logic            hram_cap_swap, hram_reinit, hram_cap_resync, hram_rsp_overflow;
+    logic [3:0]      hram_init_done;
+    logic [3:0]      hram_mr_req, hram_mr_ready, hram_mr_rvalid, hram_mr_addr;
+    logic            hram_mr_we;
+    logic [7:0]      hram_mr_wdata;
+    logic [3:0][7:0] hram_mr_rdata;
+
+    n64_hram_regs u_hram_regs (
+        .i_clk_host    (i_clk_host),
+        .i_rst_host    (rst_host),
+        .i_addr        (i_addr[7:0]),
+        .i_we          (i_we & hram_regs_sel),
+        .i_wdata       (i_wdata),
+        .o_rdata       (hram_regs_rdata),
+        .o_cap_sel     (o_hram_cap_sel),
+        .i_clk         (i_clk_hram),
+        .i_rst         (rst_hram),
+        .o_cfg_mr0     (hram_mr0),
+        .o_cfg_mr4     (hram_mr4),
+        .o_cfg_mr8     (hram_mr8),
+        .o_cfg_rlat    (hram_rlat),
+        .o_cfg_wlat    (hram_wlat),
+        .o_cfg_tcph    (hram_tcph),
+        .o_cfg_cap_dly (hram_cap_dly),
+        .o_cfg_cap_swap(hram_cap_swap),
+        .o_reinit      (hram_reinit),
+        .o_cap_resync  (hram_cap_resync),
+        .i_init_done   (hram_init_done),
+        .i_rsp_overflow(hram_rsp_overflow),
+        .o_mr_req      (hram_mr_req),
+        .i_mr_ready    (hram_mr_ready),
+        .o_mr_we       (hram_mr_we),
+        .o_mr_addr     (hram_mr_addr),
+        .o_mr_wdata    (hram_mr_wdata),
+        .i_mr_rvalid   (hram_mr_rvalid),
+        .i_mr_rdata    (hram_mr_rdata)
+    );
+
+    n64_hram_mem u_mem (
         .i_clk_mem           (i_clk_2x),
+        .i_rst_mem           (rst_mem),
         .o_ddr3_busy         (ddr3_busy),
         .o_ddr3_dout         (ddr3_dout),
         .o_ddr3_dout_ready   (ddr3_dout_ready),
@@ -126,7 +198,8 @@ module R2_N64_Block
         .i_ddr3_be           (ddr3_be),
         .i_ddr3_we           (ddr3_we),
         .i_ddr3_rd           (ddr3_rd),
-        .i_clk               (i_clk_1x),
+        .i_clk_core          (i_clk_1x),
+        .i_rst_core          (rst_core),
         .i_sdram_ena         (sdram_ena),
         .i_sdram_rnw         (sdram_rnw),
         .i_sdram_addr        (sdram_addr),
@@ -134,7 +207,43 @@ module R2_N64_Block
         .i_sdram_wdata       (sdram_wdata),
         .o_sdram_reqprocessed(sdram_reqprocessed),
         .o_sdram_done        (sdram_done),
-        .o_sdram_rdata       (sdram_rdata)
+        .o_sdram_rdata       (sdram_rdata),
+        .i_clk               (i_clk_hram),
+        .i_rst               (rst_hram),
+        .i_clk_cap           (i_clk_hram_cap),
+        .i_rst_cap           (rst_cap),
+        .i_cfg_mr0           (hram_mr0),
+        .i_cfg_mr4           (hram_mr4),
+        .i_cfg_mr8           (hram_mr8),
+        .i_cfg_rlat          (hram_rlat),
+        .i_cfg_wlat          (hram_wlat),
+        .i_cfg_tcph          (hram_tcph),
+        .i_cfg_cap_dly       (hram_cap_dly),
+        .i_cfg_cap_swap      (hram_cap_swap),
+        .i_reinit            (hram_reinit),
+        .i_cap_resync        (hram_cap_resync),
+        .o_init_done         (hram_init_done),
+        .o_rsp_overflow      (hram_rsp_overflow),
+        .i_mr_req            (hram_mr_req),
+        .o_mr_ready          (hram_mr_ready),
+        .i_mr_we             (hram_mr_we),
+        .i_mr_addr           (hram_mr_addr),
+        .i_mr_wdata          (hram_mr_wdata),
+        .o_mr_rvalid         (hram_mr_rvalid),
+        .o_mr_rdata          (hram_mr_rdata),
+        .o_pad_clk_active    (o_hram_clk_active),
+        .o_pad_cs_op0_n      (o_hram_cs_op0_n),
+        .o_pad_cs_op1_n      (o_hram_cs_op1_n),
+        .o_pad_dq_op0        (o_hram_dq_op0),
+        .o_pad_dq_op1        (o_hram_dq_op1),
+        .o_pad_dq_oe         (o_hram_dq_oe),
+        .i_pad_dq_ip0        (i_hram_dq_ip0),
+        .i_pad_dq_ip1        (i_hram_dq_ip1),
+        .o_pad_dm_op0        (o_hram_dm_op0),
+        .o_pad_dm_op1        (o_hram_dm_op1),
+        .o_pad_dm_oe         (o_hram_dm_oe),
+        .i_pad_dm_ip0        (i_hram_dm_ip0),
+        .i_pad_dm_ip1        (i_hram_dm_ip1)
     );
 
     //

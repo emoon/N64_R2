@@ -69,6 +69,8 @@ package r2_n64_pkg;
     localparam logic [7:0] REG_PIF_ADDR = 8'h20;  // W  [10:0] next PIF ROM word to write
     localparam logic [7:0] REG_PIF_DATA = 8'h24;  // W  stores the word at PIF_ADDR, then PIF_ADDR + 1
 
+    // 0x40..0x5F are the HyperRAM registers on the host clock: map in n64_hram_regs_pkg.sv.
+
     localparam logic [31:0] ID_VALUE = 32'h4E36_3401;  // "N64", version 1
 
 endpackage

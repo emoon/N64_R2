@@ -25,8 +25,19 @@ foreach f {
     dcache_data.sv
     r2/r2_n64_pkg.sv
     r2/n64_cdc_word.sv
+    r2/n64_reset_sync.sv
     r2/r2_n64_regs.sv
-    r2/r2_n64_mem_standin.sv
+    r2/n64_hram_chan.sv
+    r2/n64_hram_capsync.sv
+    r2/n64_hram_chip.sv
+    r2/n64_hram4.sv
+    r2/n64_cdc_fifo.sv
+    r2/n64_hram_rdram.sv
+    r2/n64_hram_cart.sv
+    r2/n64_hram_mem.sv
+    r2/n64_toggle_sync.sv
+    r2/n64_hram_regs_pkg.sv
+    r2/n64_hram_regs.sv
 } {
     set_global_assignment -name SYSTEMVERILOG_FILE $n64_rtl/$f
 }

@@ -8,14 +8,20 @@
 //   - PIF ROM writes, including the address wrap
 //   - the core's clocks and the switches the block fixes
 //   - video and audio as the platform expects them
+//   - memory: the chips are set up from the HyperRAM registers, a mode register read comes back
+//     (also with a chip missing), and a word written through each of the core's two memory ports
+//     lands in the right chip
+//   - HRAM_STATUS shows lost RDRAM read data, and a reset clears that
+//   - neither memory port answers when nothing was asked, also not after a reset
 //   - reset: the core is held until software releases it; losing the PLL lock at any point of a
 //     write resets both sides and delivers nothing afterwards; a write sent once STATUS shows the
 //     lock arrives exactly once
 #include "Vblock.h"
 #include "Vblock___024root.h"
+#include "hram4_pads.h"
 #include "r2_n64_regmap.h"
-#include "ram_model.h"
 
+#include <array>
 #include <functional>
 #include <string>
 #include <utility>
@@ -34,21 +40,46 @@ struct Bench {
     Vblock dut;
     unsigned tick = 0;
     std::vector<PifWrite> pif_writes;
+    Hram4Chips chips;
+    bool rdram_open = false, cart_open = false;  // a request is out on that memory port
+    bool mem_clock_stopped = false;
 
-    // Ticks per half period of the two clocks the tests wait on.
-    static constexpr unsigned HOST_HALF = 15, VID_HALF = 31;
+    // Ticks per half period of the clocks the tests wait on.
+    static constexpr unsigned HOST_HALF = 15, VID_HALF = 31, CORE_HALF = 24, MEM_HALF = 12, HRAM_HALF = 7;
 
-    // host 100 MHz, core clocks 62.5 / 93.75 / 125 MHz with shared edges, video unrelated
+    // The HyperRAM clock (about 200 MHz) and its capture clock, a quarter behind. The chips see
+    // the pads at the rising edge of the HyperRAM clock and answer a quarter later.
+    void hram_clocks() {
+        const unsigned phase = tick % (2 * HRAM_HALF);
+        if (phase == 0) chips.tick(HRAM4_PADS_OUT(dut, o_hram_));
+        if (phase == 3) HRAM4_PADS_IN(dut, i_hram_, chips);
+        dut.i_clk_hram = phase < HRAM_HALF;
+        dut.i_clk_hram_cap = (phase + 2 * HRAM_HALF - 3) % (2 * HRAM_HALF) < HRAM_HALF;
+    }
+
+    // The core's clocks: 62.5 / 93.75 / 125 MHz with shared edges.
+    void core_clocks() {
+        if (tick % CORE_HALF == 0) dut.i_clk_1x = !dut.i_clk_1x;
+        if (tick % 16 == 0) dut.i_clk_93 = !dut.i_clk_93;
+        if (tick % MEM_HALF == 0 && !mem_clock_stopped) dut.i_clk_2x = !dut.i_clk_2x;
+    }
+
+    // host 100 MHz; video and HyperRAM have no relation to the core clocks
     void step() {
         tick++;
         const bool core_rises = tick % 48 == 24;
+        hram_clocks();
+        core_clocks();
         if (tick % HOST_HALF == 0) dut.i_clk_host = !dut.i_clk_host;
-        if (tick % 24 == 0) dut.i_clk_1x = !dut.i_clk_1x;
-        if (tick % 16 == 0) dut.i_clk_93 = !dut.i_clk_93;
-        if (tick % 12 == 0) dut.i_clk_2x = !dut.i_clk_2x;
         if (tick % VID_HALF == 0) dut.i_clk_vid = !dut.i_clk_vid;
         dut.eval();
         if (core_rises && CORE(pifrom_wren)) pif_writes.push_back({CORE(pifrom_wraddress), CORE(pifrom_wrdata)});
+        check_memory_quiet();
+    }
+
+    void check_memory_quiet() {
+        TB_CHECK(rdram_open || !CORE(ddr3_DOUT_READY), "tick %u: the RDRAM port answers and nothing was asked", tick);
+        TB_CHECK(cart_open || !CORE(sdram_done), "tick %u: the cartridge port answers and nothing was asked", tick);
     }
 
     void run(unsigned ticks) {
@@ -63,6 +94,19 @@ struct Bench {
 
     void host_edge() { edge(dut.i_clk_host, HOST_HALF); }
     void vid_edge() { edge(dut.i_clk_vid, VID_HALF); }
+    void core_edge() { edge(dut.i_clk_1x, CORE_HALF); }
+    void mem_edge() { edge(dut.i_clk_2x, MEM_HALF); }
+
+    // A write to a register that lives on the host clock.
+    void host_write(unsigned addr, uint32_t data) {
+        start_write(addr, data);
+        host_edge();
+    }
+
+    void wait_hram_status(uint32_t mask, uint32_t value, const char* what) {
+        for (unsigned i = 0; i < 40000 && (read(reg::HRAM_STATUS) & mask) != value; i++) host_edge();
+        TB_CHECK((read(reg::HRAM_STATUS) & mask) == value, "HRAM_STATUS is %x, waiting for %s", read(reg::HRAM_STATUS), what);
+    }
 
     uint32_t read(unsigned addr) {
         dut.i_addr = addr;
@@ -214,8 +258,12 @@ static void test_core_wiring(Bench& bench) {
 static void test_window(Bench& bench) {
     Vblock& dut = bench.dut;
     TB_CHECK(bench.read(reg::ID) == reg::ID_VALUE, "ID reads %08x", bench.read(reg::ID));
-    for (unsigned addr : {0x100u, 0x300u, 0x304u, 0x800u, 0xf00u})
+    for (unsigned addr : {0x100u, 0x144u, 0x300u, 0x304u, 0x800u, 0xf00u, 0xf44u})
         TB_CHECK(bench.read(addr) == 0, "read at %03x gives %08x, the block must not answer there", addr, bench.read(addr));
+    for (unsigned addr : {0x144u, 0xf44u}) {
+        bench.host_write(addr, ~0u);
+        TB_CHECK(bench.read(reg::HRAM_CFG0) == reg::HRAM_CFG0_RESET, "a write at %03x reached HRAM_CFG0", addr);
+    }
 
     TB_CHECK(CORE(reset), "the core is not held in reset after reset");
     for (unsigned addr : {0x108u, 0x308u, 0xf08u}) {
@@ -307,6 +355,181 @@ static void test_audio(Bench& bench) {
     TB_CHECK(((bench.read(reg::STATUS) >> reg::STATUS_RUMBLE_SHIFT) & 0xf) == 0x9, "STATUS does not show rumble");
 }
 
+// The chips are set up with the reset values of CFG0, and a mode register read comes back.
+static void test_hram_setup(Bench& bench) {
+    bench.wait_hram_status(reg::HRAM_STATUS_READY, reg::HRAM_STATUS_READY, "all chips set up");
+    TB_CHECK(bench.read(reg::HRAM_CFG0) == reg::HRAM_CFG0_RESET && bench.read(reg::HRAM_CFG1) == reg::HRAM_CFG1_RESET,
+             "HyperRAM config resets to %08x / %08x", bench.read(reg::HRAM_CFG0), bench.read(reg::HRAM_CFG1));
+    for (const HramPsramChip& chip : bench.chips)
+        TB_CHECK(chip.reset_count == 1 && chip.mr[0] == 0x30 && chip.mr[4] == 0x28 && chip.mr[8] == 0x43,
+                 "a chip is not set up from CFG0 (%02x %02x %02x)", chip.mr[0], chip.mr[4], chip.mr[8]);
+
+    bench.host_write(reg::HRAM_CMD, reg::HRAM_CMD_MR_READ | 1u << 18);
+    bench.wait_hram_status(reg::HRAM_STATUS_MR_BUSY, 0, "the mode register read");
+    TB_CHECK(bench.read(reg::HRAM_MR) == 0xedcdad8d, "MR1 of the four chips reads %08x", bench.read(reg::HRAM_MR));
+}
+
+// Chip 3 is not fitted. Neither the set-up nor a mode register access waits for a chip, so
+// HRAM_STATUS shows all four ready and the read ends, with 0 from the chip that drives nothing.
+static void test_absent_chip() {
+    Bench bench;
+    bench.chips.missing = 1u << 3;
+    bench.reset();
+    bench.wait_hram_status(reg::HRAM_STATUS_READY, reg::HRAM_STATUS_READY, "the set-up without chip 3");
+    bench.host_write(reg::HRAM_CMD, reg::HRAM_CMD_MR_READ | 1u << 18);
+    bench.wait_hram_status(reg::HRAM_STATUS_MR_BUSY, 0, "the mode register read without chip 3");
+    TB_CHECK(bench.read(reg::HRAM_MR) == 0x00cdad8d, "MR1 without chip 3 reads %08x", bench.read(reg::HRAM_MR));
+}
+
+// CFG0 and CFG1 read back, CMD[0] sets the chips up again from CFG0, and CFG1 selects the phase
+// of the capture clock.
+static void test_hram_config(Bench& bench) {
+    const uint32_t other_mr4 = (reg::HRAM_CFG0_RESET & ~0xff00u) | 0x2000;
+    bench.host_write(reg::HRAM_CFG0, other_mr4);
+    bench.host_write(reg::HRAM_CFG0, ~0u);
+    TB_CHECK(bench.read(reg::HRAM_CFG0) == ~0u, "CFG0 reads back %08x", bench.read(reg::HRAM_CFG0));
+    bench.host_write(reg::HRAM_CFG0, other_mr4);
+    bench.host_write(reg::HRAM_CMD, reg::HRAM_CMD_REINIT);
+    bench.run(200);
+    bench.wait_hram_status(reg::HRAM_STATUS_READY, reg::HRAM_STATUS_READY, "the second set-up");
+    for (const HramPsramChip& chip : bench.chips)
+        TB_CHECK(chip.reset_count == 2 && chip.mr[4] == 0x20, "CMD[0] did not set a chip up again (%u resets, MR4 %02x)",
+                 chip.reset_count, chip.mr[4]);
+
+    for (unsigned sel = 0; sel < 4; sel++) {
+        bench.host_write(reg::HRAM_CFG1, reg::HRAM_CFG1_RESET | sel << 11);
+        TB_CHECK(bench.dut.o_hram_cap_sel == sel, "CFG1 capture phase %u gives o_hram_cap_sel %u", sel, bench.dut.o_hram_cap_sel);
+    }
+    bench.host_write(reg::HRAM_CFG1, 0x3fff);
+    TB_CHECK(bench.read(reg::HRAM_CFG1) == 0x3fff, "CFG1 reads back %08x", bench.read(reg::HRAM_CFG1));
+    bench.host_write(reg::HRAM_CFG1, reg::HRAM_CFG1_RESET);
+    TB_CHECK((bench.read(reg::STATUS) & reg::STATUS_FLAGS) == reg::STATUS_LOCKED, "HyperRAM register writes reached the core's write channel");
+}
+
+// One word through the core's RDRAM port, on the memory clock.
+static void rdram_write(Bench& bench, unsigned word, uint64_t value) {
+    Vblock& dut = bench.dut;
+    bench.mem_edge();
+    CORE(ddr3_ADDR) = 0x6000000 | word;
+    CORE(ddr3_DIN) = value;
+    CORE(ddr3_BE) = 0xff;
+    CORE(ddr3_BURSTCNT) = 1;
+    CORE(ddr3_WE) = 1;
+    bench.mem_edge();
+    CORE(ddr3_WE) = 0;
+}
+
+// Sends a read of `words` words from the core's RDRAM port and leaves it open.
+static void rdram_start_read(Bench& bench, unsigned word, unsigned words) {
+    Vblock& dut = bench.dut;
+    bench.mem_edge();
+    CORE(ddr3_ADDR) = 0x6000000 | word;
+    CORE(ddr3_BURSTCNT) = words;
+    CORE(ddr3_RD) = 1;
+    bench.rdram_open = true;
+    bench.mem_edge();
+    CORE(ddr3_RD) = 0;
+}
+
+static uint64_t rdram_read(Bench& bench, unsigned word) {
+    Vblock& dut = bench.dut;
+    rdram_start_read(bench, word, 1);
+    for (unsigned i = 0; i < 200 && !CORE(ddr3_DOUT_READY); i++) bench.mem_edge();
+    TB_CHECK(CORE(ddr3_DOUT_READY), "the RDRAM port did not answer a read");
+    const uint64_t value = CORE(ddr3_DOUT);
+    bench.mem_edge();
+    bench.rdram_open = false;
+    return value;
+}
+
+// A word through the core's RDRAM port lands in chip 0 and reads back.
+static void test_rdram_port(Bench& bench) {
+    const uint64_t value = 0x0123456789abcdefull;
+    rdram_write(bench, 0x123, value);
+    const uint64_t read = rdram_read(bench, 0x123);
+    TB_CHECK(read == value, "RDRAM port reads %016llx", (unsigned long long)read);
+    const uint64_t stored = bench.chips.read(0, 0x123 * 8, 8);
+    TB_CHECK(stored == value, "chip 0 holds %016llx for RDRAM word 0x123", (unsigned long long)stored);
+}
+
+// The capture settings reach the read path: CMD[1] places the capture pointers again (the chips
+// are not ready meanwhile), and CFG1[13] takes the read data half a clock later, which here is
+// wrong: every 16 bits read are the 16 bits before the ones asked for.
+static void test_hram_capture(Bench& bench) {
+    const uint64_t value = 0xfedcba9876543210ull;
+    rdram_write(bench, 0x200, value);
+    bench.host_write(reg::HRAM_CMD, reg::HRAM_CMD_RESYNC);
+    bench.wait_hram_status(reg::HRAM_STATUS_READY, 0, "the chips to stop for the new capture pointers");
+    bench.wait_hram_status(reg::HRAM_STATUS_READY, reg::HRAM_STATUS_READY, "the chips after the new capture pointers");
+    TB_CHECK(rdram_read(bench, 0x200) == value, "RDRAM reads wrong after CMD[1]");
+
+    bench.host_write(reg::HRAM_CFG1, reg::HRAM_CFG1_RESET | 1u << 13);
+    bench.run(100);
+    const uint64_t late = rdram_read(bench, 0x200);
+    TB_CHECK(late >> 16 == (value & 0xffffffffffffull), "with CFG1[13] set RDRAM reads %016llx", (unsigned long long)late);
+    bench.host_write(reg::HRAM_CFG1, reg::HRAM_CFG1_RESET);
+    bench.run(100);
+    TB_CHECK(rdram_read(bench, 0x200) == value, "RDRAM reads wrong with CFG1 back at its reset value");
+}
+
+// HRAM_STATUS[4]: with the memory clock stopped a long read on the RDRAM port overruns the read
+// data FIFO. The flag stays until the block is reset, here by a lost PLL lock.
+static void test_hram_overflow(Bench& bench) {
+    Vblock& dut = bench.dut;
+    TB_CHECK(!(bench.read(reg::HRAM_STATUS) & reg::HRAM_STATUS_OVERFLOW), "HRAM_STATUS shows lost read data before any was lost");
+    rdram_start_read(bench, 0, 100);
+    bench.mem_clock_stopped = true;
+    bench.run(400 * 2 * Bench::MEM_HALF);
+    bench.mem_clock_stopped = false;
+    TB_CHECK(bench.read(reg::HRAM_STATUS) & reg::HRAM_STATUS_OVERFLOW, "HRAM_STATUS does not show the lost read data");
+
+    dut.i_pll_locked = 0;
+    bench.run(400);
+    bench.rdram_open = false;
+    dut.i_pll_locked = 1;
+    bench.wait_hram_status(reg::HRAM_STATUS_READY | reg::HRAM_STATUS_OVERFLOW, reg::HRAM_STATUS_READY, "the reset to clear the lost data flag");
+}
+
+// One request on the core's cartridge port, on the core clock; returns the word read.
+static uint32_t cart_request(Bench& bench, bool read, uint32_t addr, uint32_t value) {
+    Vblock& dut = bench.dut;
+    bench.core_edge();
+    CORE(sdram_Adr) = addr;
+    CORE(sdram_dataWrite) = value;
+    CORE(sdram_be) = 0xf;
+    CORE(sdram_rnw) = read;
+    CORE(sdram_ena) = 1;
+    bench.cart_open = true;
+    bench.core_edge();
+    CORE(sdram_ena) = 0;
+    for (unsigned i = 0; i < 200 && !CORE(sdram_done); i++) bench.core_edge();
+    TB_CHECK(CORE(sdram_done), "the cartridge port did not answer a %s", read ? "read" : "write");
+    const uint32_t answer = CORE(sdram_dataRead);
+    bench.core_edge();
+    bench.cart_open = false;
+    return answer;
+}
+
+// A word through the core's cartridge port lands in the chip that holds the ROM and reads back.
+static void test_cart_port(Bench& bench) {
+    const uint32_t rom_0x40 = 0x1000040;
+    cart_request(bench, false, rom_0x40, 0xcafe1234);
+    const uint32_t read = cart_request(bench, true, rom_0x40, 0);
+    TB_CHECK(read == 0xcafe1234, "cartridge port reads %08x", read);
+    const uint32_t stored = uint32_t(bench.chips.read(2, 0x40, 4));
+    TB_CHECK(stored == 0xcafe1234, "chip 2 holds %08x for ROM offset 0x40", stored);
+}
+
+// After the lock was lost and came back, both memory ports work again and the chips saw nothing
+// in the whole run that their protocol forbids.
+static void test_memory_at_end(Bench& bench) {
+    bench.wait_hram_status(reg::HRAM_STATUS_READY, reg::HRAM_STATUS_READY, "the chips after the lock losses");
+    test_rdram_port(bench);
+    test_cart_port(bench);
+    for (const HramPsramChip& chip : bench.chips)
+        TB_CHECK(chip.total_errors() == 0, "a chip saw %u protocol violations (tcph %u)", chip.total_errors(), chip.err_tcph);
+}
+
 // The PLL loses lock `ticks_into_write` ticks after a PIF write was sent. Everything resets, nothing
 // is delivered once the lock is gone, and the next writes arrive once each.
 static void lose_lock_during_write(Bench& bench, unsigned ticks_into_write) {
@@ -374,15 +597,23 @@ static void test_lock_loss(Bench& bench) {
 }
 
 int main() {
+    test_absent_chip();
     Bench bench;
     bench.reset();
     test_core_wiring(bench);
+    test_hram_setup(bench);
+    test_hram_config(bench);
+    test_rdram_port(bench);
+    test_cart_port(bench);
+    test_hram_capture(bench);
+    test_hram_overflow(bench);
     test_window(bench);
     test_fields(bench);
     test_pif(bench);
     test_video(bench);
     test_audio(bench);
     test_lock_loss(bench);
+    test_memory_at_end(bench);
     std::printf("PASS %u ticks\n", bench.tick);
     return 0;
 }
