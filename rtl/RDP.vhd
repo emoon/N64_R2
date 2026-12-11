@@ -797,7 +797,7 @@ begin
       end if;
    end process; 
    
-   iCommandCopyRAM: entity mem.dpram
+   iCommandCopyRAM: entity mem.ram_sdp
    generic map 
    ( 
       addr_width  => 5,
@@ -805,16 +805,15 @@ begin
    )
    port map
    (
-      clock_a     => clk2x,
-      address_a   => std_logic_vector(RDRAM_fillAddr(4 downto 0)),
-      data_a      => byteswap64(ddr3_DOUT),
-      wren_a      => (ddr3_DOUT_READY and commandRAMstore),
+      wrclock     => clk2x,
+      wraddress   => std_logic_vector(RDRAM_fillAddr(4 downto 0)),
+      data        => byteswap64(ddr3_DOUT),
+      wren        => (ddr3_DOUT_READY and commandRAMstore),
       
-      clock_b     => clk1x,
-      address_b   => std_logic_vector(cmdDDR3copy_Addr),
-      data_b      => 64x"0",
-      wren_b      => '0',
-      q_b         => cmdDDR3copy_Data
+      rdclock     => clk1x,
+      rdclken     => '1',
+      rdaddress   => std_logic_vector(cmdDDR3copy_Addr),
+      q           => cmdDDR3copy_Data
    );   
     
    cmdfifo_Din <= RSP2RDP_data when (commandRAMMux = '1') else cmdDDR3copy_Data;
@@ -924,7 +923,7 @@ begin
    settings_tile.Tile_maskS    <= unsigned(tileSettings_RdData( 7 downto  4));
    settings_tile.Tile_shiftS   <= unsigned(tileSettings_RdData( 3 downto  0));
    
-   iTextureReceiveRAM: entity mem.dpram
+   iTextureReceiveRAM: entity mem.ram_sdp
    generic map 
    ( 
       addr_width  => 5,
@@ -932,16 +931,15 @@ begin
    )
    port map
    (
-      clock_a     => clk2x,
-      address_a   => std_logic_vector(RDRAM_fillAddr(4 downto 0)),
-      data_a      => byteswap64(ddr3_DOUT),
-      wren_a      => (ddr3_DOUT_READY and TextureReqRAMstore),
+      wrclock     => clk2x,
+      wraddress   => std_logic_vector(RDRAM_fillAddr(4 downto 0)),
+      data        => byteswap64(ddr3_DOUT),
+      wren        => (ddr3_DOUT_READY and TextureReqRAMstore),
       
-      clock_b     => clk1x,
-      address_b   => std_logic_vector(textureReqRAMPtr),
-      data_b      => 64x"0",
-      wren_b      => '0',
-      q_b         => TextureReqRAMData
+      rdclock     => clk1x,
+      rdclken     => '1',
+      rdaddress   => std_logic_vector(textureReqRAMPtr),
+      q           => TextureReqRAMData
    );
    
    iRDP_raster : entity work.RDP_raster
@@ -1060,7 +1058,7 @@ begin
    gTextureRam: for i in 0 to 7 generate
    begin
    
-      iTextureRAM: entity mem.dpram
+      iTextureRAM: entity mem.ram_sdp
       generic map 
       ( 
          addr_width  => 8,
@@ -1068,17 +1066,15 @@ begin
       )
       port map
       (
-         clock_a     => clk1x,
-         address_a   => std_logic_vector(TextureRamAddr),
-         data_a      => TextureRamDataIn(i),
-         wren_a      => TextureRamWE(i),
+         wrclock     => clk1x,
+         wraddress   => std_logic_vector(TextureRamAddr),
+         data        => TextureRamDataIn(i),
+         wren        => TextureRamWE(i),
          
-         clock_b     => clk1x,
-         clken_b     => TextureReadEna,
-         address_b   => TextureReadAddr(i),
-         data_b      => 16x"0",
-         wren_b      => '0',
-         q_b         => TextureReadData(i)
+         rdclock     => clk1x,
+         rdclken     => TextureReadEna,
+         rdaddress   => TextureReadAddr(i),
+         q           => TextureReadData(i)
       );
       
    end generate;
@@ -1088,7 +1084,7 @@ begin
    gPaletteRam: for i in 1 to 3 generate
    begin
    
-      iPaletteRam: entity mem.dpram
+      iPaletteRam: entity mem.ram_sdp
       generic map 
       ( 
          addr_width  => 8,
@@ -1096,111 +1092,95 @@ begin
       )
       port map
       (
-         clock_a     => clk1x,
-         address_a   => std_logic_vector(TextureRamAddr),
-         data_a      => TextureRamDataIn(4),
-         wren_a      => TextureRamWE(4),
+         wrclock     => clk1x,
+         wraddress   => std_logic_vector(TextureRamAddr),
+         data        => TextureRamDataIn(4),
+         wren        => TextureRamWE(4),
          
-         clock_b     => clk1x,
-         clken_b     => TextureReadEna,
-         address_b   => PaletteReadAddr(i),
-         data_b      => 16x"0",
-         wren_b      => '0',
-         q_b         => PaletteReadData(i)
+         rdclock     => clk1x,
+         rdclken     => TextureReadEna,
+         rdaddress   => PaletteReadAddr(i),
+         q           => PaletteReadData(i)
       );
       
    end generate;
    
-   iFBRAM: entity mem.dpram_dif
+   iFBRAM: entity mem.ram_sdp
    generic map 
    ( 
-      addr_width_a => 10,
-      data_width_a => 64,
-      addr_width_b => 11,
-      data_width_b => 32
+      addr_width   => 10,
+      data_width   => 64,
+      sel_width    => 1
    )
    port map
    (
-      clock_a     => clk2x,
-      address_a   => std_logic_vector(RDRAM_fillAddr),
-      data_a      => ddr3_DOUT,
-      wren_a      => (ddr3_DOUT_READY and FBRAMstore),
+      wrclock     => clk2x,
+      wraddress   => std_logic_vector(RDRAM_fillAddr),
+      data        => ddr3_DOUT,
+      wren        => (ddr3_DOUT_READY and FBRAMstore),
       
-      clock_b     => clk1x,
-      clken_b     => pipeIn_trigger,
-      address_b   => std_logic_vector(FBReadAddr),
-      data_b      => 32x"0",
-      wren_b      => '0',
-      q_b         => FBReadData
+      rdclock     => clk1x,
+      rdclken     => pipeIn_trigger,
+      rdaddress   => std_logic_vector(FBReadAddr),
+      q           => FBReadData
    );
    
-   iFBRAMZ: entity mem.dpram_dif
+   iFBRAMZ: entity mem.ram_sdp
    generic map 
    ( 
-      addr_width_a => 10,
-      data_width_a => 64,
-      addr_width_b => 12,
-      data_width_b => 16
+      addr_width   => 10,
+      data_width   => 64,
+      sel_width    => 2
    )
    port map
    (
-      clock_a     => clk2x,
-      address_a   => std_logic_vector(RDRAM_fillAddr),
-      data_a      => ddr3_DOUT,
-      wren_a      => (ddr3_DOUT_READY and FBRAMstoreZ),
+      wrclock     => clk2x,
+      wraddress   => std_logic_vector(RDRAM_fillAddr),
+      data        => ddr3_DOUT,
+      wren        => (ddr3_DOUT_READY and FBRAMstoreZ),
       
-      clock_b     => clk1x,
-      clken_b     => pipeIn_trigger,
-      address_b   => std_logic_vector(FBReadAddrZ),
-      data_b      => 16x"0",
-      wren_b      => '0',
-      q_b         => FBReadDataZ
+      rdclock     => clk1x,
+      rdclken     => pipeIn_trigger,
+      rdaddress   => std_logic_vector(FBReadAddrZ),
+      q           => FBReadDataZ
    );
    
-   iFBRAM9: entity mem.dpram_dif
+   iFBRAM9: entity mem.ram_sdp
    generic map 
    ( 
-      addr_width_a => 8,
-      data_width_a => 32,
-      addr_width_b => 8,
-      data_width_b => 32
+      addr_width   => 8,
+      data_width   => 32
    )
    port map
    (
-      clock_a     => clk1x,
-      address_a   => std_logic_vector(SDRAM_fillAddr),
-      data_a      => sdram_dataRead,
-      wren_a      => (sdram_valid and FBRAM9store),
+      wrclock     => clk1x,
+      wraddress   => std_logic_vector(SDRAM_fillAddr),
+      data        => sdram_dataRead,
+      wren        => (sdram_valid and FBRAM9store),
       
-      clock_b     => clk1x,
-      clken_b     => pipeIn_trigger,
-      address_b   => std_logic_vector(FBReadAddr9),
-      data_b      => 32x"0",
-      wren_b      => '0',
-      q_b         => FBReadData9
+      rdclock     => clk1x,
+      rdclken     => pipeIn_trigger,
+      rdaddress   => std_logic_vector(FBReadAddr9),
+      q           => FBReadData9
    );
    
-   iFBRAM9Z: entity mem.dpram_dif
+   iFBRAM9Z: entity mem.ram_sdp
    generic map 
    ( 
-      addr_width_a => 8,
-      data_width_a => 32,
-      addr_width_b => 8,
-      data_width_b => 32
+      addr_width   => 8,
+      data_width   => 32
    )
    port map
    (
-      clock_a     => clk1x,
-      address_a   => std_logic_vector(SDRAM_fillAddr),
-      data_a      => sdram_dataRead,
-      wren_a      => (sdram_valid and FBRAM9storeZ),
+      wrclock     => clk1x,
+      wraddress   => std_logic_vector(SDRAM_fillAddr),
+      data        => sdram_dataRead,
+      wren        => (sdram_valid and FBRAM9storeZ),
       
-      clock_b     => clk1x,
-      clken_b     => pipeIn_trigger,
-      address_b   => std_logic_vector(FBReadAddr9),
-      data_b      => 32x"0",
-      wren_b      => '0',
-      q_b         => FBReadData9Z
+      rdclock     => clk1x,
+      rdclken     => pipeIn_trigger,
+      rdaddress   => std_logic_vector(FBReadAddr9),
+      q           => FBReadData9Z
    );
    
    sdram_rnw       <= '1';  

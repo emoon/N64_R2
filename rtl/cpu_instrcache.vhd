@@ -160,27 +160,24 @@ begin
 
    cache_wr_a    <= ram_grant_2x and ddr3_DOUT_READY;
 
-   icache: entity work.dpram_dif
+   icache: entity mem.ram_sdp
    generic map 
    ( 
-      addr_width_a  => 11,
-      data_width_a  => 64,
-      addr_width_b  => 12,
-      data_width_b  => 32
+      addr_width    => 11,
+      data_width    => 64,
+      sel_width     => 1
    )
    port map
    (
-      clock_a     => clk2x,
-      address_a   => std_logic_vector(cache_addr_a),
-      data_a      => ddr3_DOUT,
-      wren_a      => cache_wr_a,
+      wrclock     => clk2x,
+      wraddress   => std_logic_vector(cache_addr_a),
+      data        => ddr3_DOUT,
+      wren        => cache_wr_a,
       
-      clock_b     => clk93,
-      clken_b     => ce_93,
-      address_b   => cache_address_b,
-      data_b      => x"00000000",
-      wren_b      => '0',
-      q_b         => cache_q_b
+      rdclock     => clk93,
+      rdclken     => ce_93,
+      rdaddress   => cache_address_b,
+      q           => cache_q_b
    );
    
    cache_address_b <= std_logic_vector(fill_addrTag_sav(13 downto 2))  when (state /= IDLE) else

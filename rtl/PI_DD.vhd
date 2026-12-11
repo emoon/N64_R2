@@ -946,39 +946,43 @@ begin
       end if;
    end process;
 
-   sector0: entity work.dpram
+   sector0: entity work.ram_tdp
    generic map(addr_width => 5, data_width => 16)
    port map(
-      clock_a => clk1x, address_a => sector_addr_a, data_a => sector_data_a0,
+      clock => clk1x,
+      address_a => sector_addr_a, data_a => sector_data_a0,
       wren_a => sector_wren_a, q_a => sector_data_out_a0,
-      clock_b => clk1x, address_b => sector_addr_b, data_b => sector_data_in_b0,
+      address_b => sector_addr_b, data_b => sector_data_in_b0,
       wren_b => sector_wren_b(0), q_b => sector_data_out_b0
    );
 
-   sector1: entity work.dpram
+   sector1: entity work.ram_tdp
    generic map(addr_width => 5, data_width => 16)
    port map(
-      clock_a => clk1x, address_a => sector_addr_a, data_a => sector_data_a1,
+      clock => clk1x,
+      address_a => sector_addr_a, data_a => sector_data_a1,
       wren_a => sector_wren_a, q_a => sector_data_out_a1,
-      clock_b => clk1x, address_b => sector_addr_b, data_b => sector_data_in_b1,
+      address_b => sector_addr_b, data_b => sector_data_in_b1,
       wren_b => sector_wren_b(1), q_b => sector_data_out_b1
    );
 
-   sector2: entity work.dpram
+   sector2: entity work.ram_tdp
    generic map(addr_width => 5, data_width => 16)
    port map(
-      clock_a => clk1x, address_a => sector_addr_a, data_a => sector_data_a2,
+      clock => clk1x,
+      address_a => sector_addr_a, data_a => sector_data_a2,
       wren_a => sector_wren_a, q_a => sector_data_out_a2,
-      clock_b => clk1x, address_b => sector_addr_b, data_b => sector_data_in_b2,
+      address_b => sector_addr_b, data_b => sector_data_in_b2,
       wren_b => sector_wren_b(2), q_b => sector_data_out_b2
    );
 
-   sector3: entity work.dpram
+   sector3: entity work.ram_tdp
    generic map(addr_width => 5, data_width => 16)
    port map(
-      clock_a => clk1x, address_a => sector_addr_a, data_a => sector_data_a3,
+      clock => clk1x,
+      address_a => sector_addr_a, data_a => sector_data_a3,
       wren_a => sector_wren_a, q_a => sector_data_out_a3,
-      clock_b => clk1x, address_b => sector_addr_b, data_b => sector_data_in_b3,
+      address_b => sector_addr_b, data_b => sector_data_in_b3,
       wren_b => sector_wren_b(3), q_b => sector_data_out_b3
    );
 

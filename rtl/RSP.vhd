@@ -697,30 +697,27 @@ begin
    );
    
    -- Memory
-   iIMEM: entity work.dpram_dif_be
+   iIMEM: entity work.ram_tdp_mixed
    generic map 
    ( 
       addr_width_a    => 9,
       data_width_a    => 64,
       addr_width_b    => 10,
       data_width_b    => 32,
-      width_byteena_a => 8,
-      width_byteena_b => 4
+      width_byteena_a => 8
    )
    port map
    (
-      clock_a     => clk1x,
+      clock       => clk1x,
       address_a   => mem_address_a,
       data_a      => mem_data_a,
       wren_a      => imem_wren_a,
       byteena_a   => mem_be_a,
       q_a         => imem_q_a,
       
-      clock_b     => clk1x,
       address_b   => imem_address_b,
       data_b      => 32x"0",
       wren_b      => '0',
-      byteena_b   => "0000",
       q_b         => imem_q_b
    );
    
@@ -738,7 +735,7 @@ begin
    
       dmem_128_address_a(i) <= mem_address_a(8 downto 1);
       
-      iDMEM: entity work.dpram
+      iDMEM: entity work.ram_tdp
       generic map 
       ( 
          addr_width => 8,
@@ -746,13 +743,12 @@ begin
       )
       port map
       (
-         clock_a     => clk1x,
+         clock       => clk1x,
          address_a   => dmem_128_address_a(i),
          data_a      => dmem_128_data_a(((i * 8) + 7) downto (i*8)),
          wren_a      => dmem_128_wren_a(i),
          q_a         => dmem_128_q_a(((i * 8) + 7) downto (i*8)),
          
-         clock_b     => clk1x,
          address_b   => dmem_128_address_b(i),
          data_b      => dmem_128_data_b(i),
          wren_b      => dmem_128_wren_b(i),

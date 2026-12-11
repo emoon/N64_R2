@@ -292,7 +292,7 @@ begin
       end if;
    end process;
    
-   iramSectorBuffer: entity work.dpram_dif
+   iramSectorBuffer: entity work.ram_tdp_mixed
    generic map 
    ( 
       addr_width_a  => 7,
@@ -302,13 +302,13 @@ begin
    )
    port map
    (
-      clock_a     => clk,
+      clock       => clk,
       address_a   => mem_addrA,
       data_a      => mem_DataInA,
+      byteena_a   => "1",
       wren_a      => mem_wrenA,
       q_a         => mem_DataOutA,
       
-      clock_b     => clk,
       address_b   => save_addr,                    
       data_b      => save_dataIn,                  
       wren_b      => (save_write and save_ack),
