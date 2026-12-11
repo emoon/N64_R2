@@ -352,50 +352,46 @@ begin
    glinerams: for i in 0 to 2 generate
       signal addr9_corrected : unsigned(9 downto 0);
    begin
-      ilineram: entity mem.dpram_dif
+      ilineram: entity mem.ram_sdp
       generic map 
       ( 
-         addr_width_a  => 9,
-         data_width_a  => 64,
-         addr_width_b  => 10,
-         data_width_b  => 32
+         addr_width    => 9,
+         data_width    => 64,
+         sel_width     => 1
       )
       port map
       (
-         clock_a     => clk2x,
-         address_a   => std_logic_vector(rdram_storeAddr),
-         data_a      => ddr3_DOUT,
-         wren_a      => (ddr3_DOUT_READY and rdram_store(i)),
+         wrclock     => clk2x,
+         wraddress   => std_logic_vector(rdram_storeAddr),
+         data        => ddr3_DOUT,
+         wren        => (ddr3_DOUT_READY and rdram_store(i)),
          
-         clock_b     => clk1x,
-         address_b   => std_logic_vector(fetchAddr),
-         data_b      => 32x"0",
-         wren_b      => '0',
-         q_b         => fetchDataArray(i)
+         rdclock     => clk1x,
+         rdclken     => '1',
+         rdaddress   => std_logic_vector(fetchAddr),
+         q           => fetchDataArray(i)
       );   
       
       addr9_corrected <= fetchAddr9 + addr9_offset(i);
       
-      ilineram9: entity mem.dpram_dif
+      ilineram9: entity mem.ram_sdp
       generic map 
       ( 
-         addr_width_a  => 6,
-         data_width_a  => 32,
-         addr_width_b  => 10,
-         data_width_b  => 2
+         addr_width    => 6,
+         data_width    => 32,
+         sel_width     => 4
       )
       port map
       (
-         clock_a     => clk1x,
-         address_a   => std_logic_vector(rdram9_storeAddr),
-         data_a      => sdram_dataRead,
-         wren_a      => (sdram_valid and rdram9_store(i)),
+         wrclock     => clk1x,
+         wraddress   => std_logic_vector(rdram9_storeAddr),
+         data        => sdram_dataRead,
+         wren        => (sdram_valid and rdram9_store(i)),
          
-         clock_b     => clk1x,
-         address_b   => std_logic_vector(addr9_corrected),
-         data_b      => 2x"0",
-         wren_b      => '0',
-         q_b         => fetchDataArray9(i)
+         rdclock     => clk1x,
+         rdclken     => '1',
+         rdaddress   => std_logic_vector(addr9_corrected),
+         q           => fetchDataArray9(i)
       );   
    end generate;
    
@@ -493,7 +489,7 @@ begin
    filterram_addr_A <= filter_y_out(0) & std_logic_vector(filter_x_out);
    filterram_di_A   <= std_logic_vector(filter_color.r) & std_logic_vector(filter_color.g) & std_logic_vector(filter_color.b);
 
-   ifilterRAM: entity mem.dpram
+   ifilterRAM: entity mem.ram_sdp
    generic map 
    ( 
       addr_width  => 11,
@@ -501,16 +497,15 @@ begin
    )
    port map
    (
-      clock_a     => clk1x,
-      address_a   => filterram_addr_A,
-      data_a      => filterram_di_A,
-      wren_a      => filter_pixel,
+      wrclock     => clk1x,
+      wraddress   => filterram_addr_A,
+      data        => filterram_di_A,
+      wren        => filter_pixel,
       
-      clock_b     => clk1x,
-      address_b   => filterram_addr_B,
-      data_b      => 24x"0",
-      wren_b      => '0',
-      q_b         => filterram_do_B
+      rdclock     => clk1x,
+      rdclken     => '1',
+      rdaddress   => filterram_addr_B,
+      q           => filterram_do_B
    );   
    
    filterram_addr_B <= std_logic_vector(filterAddr);
@@ -561,7 +556,7 @@ begin
    outram_addr_A <= out_y(0) & std_logic_vector(out_x);
    outram_di_A   <= std_logic_vector(out_color);
 
-   ioutRAM: entity mem.dpram
+   ioutRAM: entity mem.ram_sdp
    generic map 
    ( 
       addr_width  => 11,
@@ -569,16 +564,15 @@ begin
    )
    port map
    (
-      clock_a     => clk1x,
-      address_a   => outram_addr_A,
-      data_a      => outram_di_A,
-      wren_a      => out_pixel,
+      wrclock     => clk1x,
+      wraddress   => outram_addr_A,
+      data        => outram_di_A,
+      wren        => out_pixel,
       
-      clock_b     => clkvid,
-      address_b   => outram_addr_B,
-      data_b      => 24x"0",
-      wren_b      => '0',
-      q_b         => outram_do_B
+      rdclock     => clkvid,
+      rdclken     => '1',
+      rdaddress   => outram_addr_B,
+      q           => outram_do_B
    );   
    
    outram_addr_B <= std_logic_vector(videoout_readAddr); 

@@ -33,7 +33,7 @@ begin
          number_of_taps    => 1,
          tap_distance      => DEPTH,
          width             => BITS,
-         lpm_hint          => "RAM_BLOCK_TYPE=M10K",
+         lpm_hint          => "RAM_BLOCK_TYPE=AUTO",
          lpm_type          => "altshift_taps"
       )
       port map 

@@ -951,27 +951,27 @@ begin
       end if;
    end process;
    
-   iflashpage: entity work.dpram_dif
+   iflashpage: entity work.ram_tdp_mixed
    generic map 
    ( 
-      addr_width_a  => 6,
-      data_width_a  => 16,
-      addr_width_b  => 5,
-      data_width_b  => 32
+      addr_width_a  => 5,
+      data_width_a  => 32,
+      addr_width_b  => 6,
+      data_width_b  => 16
    )
    port map
    (
-      clock_a     => clk1x,
-      address_a   => flash_addrA,
-      data_a      => flash_DataInA,
-      wren_a      => flash_wrenA,
-      q_a         => open,
+      clock       => clk1x,
+      address_a   => flash_addrB,
+      data_a      => 32x"0",
+      byteena_a   => "1",
+      wren_a      => '0',
+      q_a         => flash_DataOutB,
       
-      clock_b     => clk1x,
-      address_b   => flash_addrB,
-      data_b      => 32x"0",
-      wren_b      => '0',
-      q_b         => flash_DataOutB
+      address_b   => flash_addrA,
+      data_b      => flash_DataInA,
+      wren_b      => flash_wrenA,
+      q_b         => open
    );
    
 --##############################################################

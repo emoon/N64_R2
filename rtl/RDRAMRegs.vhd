@@ -36,7 +36,7 @@ begin
 
    wren_a <= '1' when (bus_write = '1' and bus_addr(9 downto 0) <= 16#24#) else '0';
 
-   iREGRAM: entity mem.dpram
+   iREGRAM: entity mem.ram_sdp
    generic map 
    ( 
       addr_width  => 6,
@@ -44,16 +44,15 @@ begin
    )
    port map
    (
-      clock_a     => clk1x,
-      address_a   => addr,
-      data_a      => bus_dataWrite,
-      wren_a      => wren_a,
+      wrclock     => clk1x,
+      wraddress   => addr,
+      data        => bus_dataWrite,
+      wren        => wren_a,
       
-      clock_b     => clk1x,
-      address_b   => addr,
-      data_b      => 32x"0",
-      wren_b      => '0',
-      q_b         => q_b
+      rdclock     => clk1x,
+      rdclken     => '1',
+      rdaddress   => addr,
+      q           => q_b
    );  
 
 

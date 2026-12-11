@@ -330,7 +330,7 @@ begin
       wren      => pifrom_wren     
    );
    
-   iPIFRAM: entity work.dpram_dif
+   iPIFRAM: entity work.ram_tdp_mixed
    generic map 
    ( 
       addr_width_a  => 4,
@@ -340,13 +340,13 @@ begin
    )
    port map
    (
-      clock_a     => clk1x,
+      clock       => clk1x,
       address_a   => std_logic_vector(bus_addr(5 downto 2)),
       data_a      => bus_dataWrite,
+      byteena_a   => "1",
       wren_a      => pifram_wren,
       q_a         => pifram_busdata,
       
-      clock_b     => clk1x,
       address_b   => ram_address_b,
       data_b      => ram_data_b,
       wren_b      => ram_wren_b,
@@ -1200,7 +1200,7 @@ begin
 --############################### eeprom
 --##############################################################
    
-   iEEPROM: entity work.dpram_dif
+   iEEPROM: entity work.ram_tdp_mixed
    generic map 
    ( 
       addr_width_a  => 9,
@@ -1210,13 +1210,13 @@ begin
    )
    port map
    (
-      clock_a     => clk1x,
+      clock       => clk1x,
       address_a   => eeprom_addr_a,
       data_a      => eeprom_in_a,
+      byteena_a   => "1",
       wren_a      => eeprom_wren_a,
       q_a         => eeprom_out,
       
-      clock_b     => clk1x,
       address_b   => eeprom_addr_b,
       data_b      => eeprom_in_b,
       wren_b      => eeprom_wren_b,

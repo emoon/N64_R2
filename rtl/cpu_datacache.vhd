@@ -161,7 +161,7 @@ begin
                      '1' & tag_compare(20 downto 0);
    
    
-   itagram : entity mem.dpram
+   itagram : entity mem.ram_sdp
    generic map 
    ( 
       addr_width  => 9,
@@ -169,17 +169,15 @@ begin
    )
    port map
    (
-      clock_a     => clk93,
-      address_a   => tag_address_a,
-      data_a      => tag_data_a,
-      wren_a      => tag_wren_a,
+      wrclock     => clk93,
+      wraddress   => tag_address_a,
+      data        => tag_data_a,
+      wren        => tag_wren_a,
       
-      clock_b     => clk93,
-      clken_b     => ce_fetch,
-      address_b   => tag_address_b,
-      data_b      => 22x"0",
-      wren_b      => '0',
-      q_b         => tag_q_b
+      rdclock     => clk93,
+      rdclken     => ce_fetch,
+      rdaddress   => tag_address_b,
+      q           => tag_q_b
    ); 
    
    tag_address_b <= std_logic_vector(tag_addr(12 downto 4));
