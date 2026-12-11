@@ -69,3 +69,37 @@ add_dcache_data_test(dcache_data_slower_fill    3 5 0 2)  # fill clock slower
 add_dcache_data_test(dcache_data_offset_fill    4 3 1 2)  # edges never meet
 add_dcache_data_test(dcache_data_early_commit   4 3 0 1)  # commit one edge early: the module must stop it
 add_dcache_data_test(dcache_data_unseen_commit  4 3 1 0)  # commit before any edge saw the second word
+
+# r2_n64_regs with the host clock and the core clock in the given half-periods, the core clock
+# leading by `core_phase` ticks.
+set(r2_n64_regs_rtl
+    ${CMAKE_SOURCE_DIR}/rtl/r2/r2_n64_pkg.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_cdc_word.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/r2_n64_regs.sv
+)
+
+function(add_r2_n64_regs_test name host_half core_half core_phase)
+    add_executable(tb_${name} tb_r2_n64_regs.cpp)
+    target_compile_definitions(tb_${name} PRIVATE
+        TB_HOST_HALF=${host_half} TB_CORE_HALF=${core_half} TB_CORE_PHASE=${core_phase})
+    verilate(tb_${name} TOP_MODULE r2_n64_regs PREFIX Vregs SOURCES ${r2_n64_regs_rtl}
+        VERILATOR_ARGS -Wall -O3)
+    add_test(NAME ${name} COMMAND tb_${name})
+endfunction()
+
+add_r2_n64_regs_test(r2_n64_regs_r2_clocks    5 8 0)  # 100 MHz host, 62.5 MHz core
+add_r2_n64_regs_test(r2_n64_regs_offset       5 8 3)  # the same, edges apart
+add_r2_n64_regs_test(r2_n64_regs_slow_host    9 4 1)  # host slower than the core
+add_r2_n64_regs_test(r2_n64_regs_same_clock   4 4 0)  # every edge shared
+
+# R2_N64_Block around a port-compatible stand-in for the VHDL core.
+add_executable(tb_r2_n64_block tb_r2_n64_block.cpp)
+verilate(tb_r2_n64_block TOP_MODULE R2_N64_Block PREFIX Vblock
+    SOURCES ${r2_n64_regs_rtl} ${CMAKE_SOURCE_DIR}/rtl/r2/r2_n64_mem_standin.sv
+            ${CMAKE_CURRENT_SOURCE_DIR}/n64top_stub.sv ${CMAKE_SOURCE_DIR}/rtl/r2/R2_N64_Block.sv
+    VERILATOR_ARGS -Wall -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME -Wno-PROCASSINIT -O3 --public-flat-rw)
+add_test(NAME r2_n64_block COMMAND tb_r2_n64_block)
+
+# Hand-kept copies: the stand-in's ports, the Quartus source list and the names the SDC files match.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME r2_sources COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/check_r2_sources.py ${CMAKE_SOURCE_DIR})
