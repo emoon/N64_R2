@@ -38,6 +38,13 @@ inline uint64_t mask_bits(unsigned width) {
     return width >= 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
 }
 
+// The bits of a word that the byte enables `be` let through.
+inline uint64_t byte_mask(unsigned be) {
+    uint64_t mask = 0;
+    for (unsigned k = 0; k < 8; k++) mask |= ((be >> k) & 1) ? uint64_t(0xff) << (8 * k) : 0;
+    return mask;
+}
+
 struct Rng {
     std::mt19937_64 gen{0x4e3634};
     uint64_t bits(unsigned width) { return gen() & mask_bits(width); }

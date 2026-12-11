@@ -92,10 +92,61 @@ add_r2_n64_regs_test(r2_n64_regs_offset       5 8 3)  # the same, edges apart
 add_r2_n64_regs_test(r2_n64_regs_slow_host    9 4 1)  # host slower than the core
 add_r2_n64_regs_test(r2_n64_regs_same_clock   4 4 0)  # every edge shared
 
+# n64_hram4 against four chip models. `cap_phase` is how many quarter clocks the capture clock
+# trails the controller clock, `cap_dly` the read delay setting that goes with it. Further
+# arguments are definitions for the test (its latencies).
+set(n64_hram_rtl
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_chan.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_capsync.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_chip.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram4.sv
+)
+
+# The chips' power-up and reset waits are cut short for the tests.
+set(n64_hram_verilator_args -Wall -Wno-DECLFILENAME -O3 --assert -GPU_WAIT_CYC=50 -GRST_WAIT_CYC=20)
+
+function(add_n64_hram4_test name cap_phase cap_dly)
+    add_executable(tb_${name} tb_n64_hram4.cpp)
+    target_compile_definitions(tb_${name} PRIVATE VL_USER_STOP TB_CAP_PHASE=${cap_phase} TB_CAP_DLY=${cap_dly} ${ARGN})
+    verilate(tb_${name} TOP_MODULE n64_hram4 PREFIX Vhram4 SOURCES ${n64_hram_rtl}
+        VERILATOR_ARGS ${n64_hram_verilator_args})
+    add_test(NAME ${name} COMMAND tb_${name})
+endfunction()
+
+add_n64_hram4_test(n64_hram4            1 7)
+add_n64_hram4_test(n64_hram4_late_clock 3 8)
+# read latency 6 (MR0 0x2c), write latency 5 (MR4 0x40), three clocks between commands
+add_n64_hram4_test(n64_hram4_latencies  1 7 TB_RLAT=6 TB_MR0=0x2c TB_WLAT=5 TB_MR4=0x40 TB_TCPH=3)
+
+# n64_hram_mem: both memory ports of the core in front of four chip models. `core_phase` moves
+# the core clocks against the HyperRAM clock, in quarter nanoseconds. Further arguments are
+# definitions for the test (its capture clock).
+set(n64_hram_mem_rtl
+    ${n64_hram_rtl}
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_cdc_fifo.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_rdram.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_cart.sv
+    ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_mem.sv
+)
+
+function(add_n64_hram_mem_test name core_phase)
+    add_executable(tb_${name} tb_n64_hram_mem.cpp)
+    target_compile_definitions(tb_${name} PRIVATE VL_USER_STOP TB_CORE_PHASE=${core_phase} TB_RUN_NS=3000000 ${ARGN})
+    verilate(tb_${name} TOP_MODULE n64_hram_mem PREFIX Vmem SOURCES ${n64_hram_mem_rtl}
+        VERILATOR_ARGS ${n64_hram_verilator_args} -Wno-PINCONNECTEMPTY)
+    add_test(NAME ${name} COMMAND tb_${name})
+endfunction()
+
+add_n64_hram_mem_test(n64_hram_mem        0)
+add_n64_hram_mem_test(n64_hram_mem_offset 7)
+add_n64_hram_mem_test(n64_hram_mem_late_clock 0 TB_CAP_PHASE=15 TB_CAP_DLY=8)  # capture clock 270 degrees behind
+
 # R2_N64_Block around a port-compatible stand-in for the VHDL core.
 add_executable(tb_r2_n64_block tb_r2_n64_block.cpp)
 verilate(tb_r2_n64_block TOP_MODULE R2_N64_Block PREFIX Vblock
-    SOURCES ${r2_n64_regs_rtl} ${CMAKE_SOURCE_DIR}/rtl/r2/r2_n64_mem_standin.sv
+    SOURCES ${r2_n64_regs_rtl} ${n64_hram_mem_rtl} ${CMAKE_SOURCE_DIR}/rtl/r2/n64_reset_sync.sv
+            ${CMAKE_SOURCE_DIR}/rtl/r2/n64_toggle_sync.sv
+            ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_regs_pkg.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_regs.sv
             ${CMAKE_CURRENT_SOURCE_DIR}/n64top_stub.sv ${CMAKE_SOURCE_DIR}/rtl/r2/R2_N64_Block.sv
     VERILATOR_ARGS -Wall -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME -Wno-PROCASSINIT -O3 --public-flat-rw)
 add_test(NAME r2_n64_block COMMAND tb_r2_n64_block)

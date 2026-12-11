@@ -56,7 +56,13 @@ def check_source_list():
 
 def check_sdc_names():
     wanted = {
-        "rtl/r2/R2_N64_Block.sv": ["u_regs"],
+        "rtl/r2/R2_N64_Block.sv": ["u_regs", "u_mem"],
+        "rtl/r2/n64_hram_mem.sv": ["u_rdram", "u_cart", "u_hram4"],
+        "rtl/r2/n64_hram_rdram.sv": ["u_cmd", "u_rsp"],
+        "rtl/r2/n64_hram_cart.sv": ["u_req", "u_rsp"],
+        "rtl/r2/n64_cdc_fifo.sv": ["wgray", "wbin", "wgray_r1", "rgray", "rbin", "rgray_w1"],
+        "rtl/r2/n64_hram4.sv": ["u_capsync"],
+        "rtl/r2/n64_hram_capsync.sv": ["cap_wr_gray", "wr_gray_s0"],
         "rtl/r2/r2_n64_regs.sv": ["u_write"],
         "rtl/r2/n64_cdc_word.sv": ["data_q", "o_data", "req_q", "req_sync", "ack_q", "ack_sync"],
         "rtl/cpu.vhd": ["icpu_datacache"],
