@@ -1,133 +1,53 @@
-# [Nintendo 64](https://en.wikipedia.org/wiki/Nintendo_64) for [MiSTer Platform](https://github.com/MiSTer-devel/Main_MiSTer/wiki)
+# Nintendo 64 core for the Replay 2
 
-## Hardware Requirements
+A port of the [MiSTer Nintendo 64 core](https://github.com/MiSTer-devel/N64_MiSTer) to the Replay 2 (R2) board
+(Altera Agilex 5). The MiSTer framework, its project files and its release binaries are removed; the core itself
+(`rtl/*.vhd`) stays close to upstream so that upstream changes can still be merged.
 
-SDRAM of any size is required.
+## Status
 
-32 Mbyte SDRAM can only be used for cartridge games up to 16 Mbyte in size.
+The core builds inside the R2 platform and is driven from the HPS through a register window. It does not run
+games yet:
 
-## Features
+  * Memory is not connected. RDRAM, the cartridge ROM and saves will live in the board's HyperRAM; until that
+    controller exists, `rtl/r2/r2_n64_mem_standin.sv` only keeps the memory paths in the build.
+  * Saves, 64DD, the real time clock, mouse, keyboard and SNAC are tied off.
+  * Only the NTSC video clock is generated.
 
-  * Nintendo 64 cartridge support (`.z64`, `.n64`, `.v64`)
-  * NTSC, PAL and MPAL console regions
-  * Standalone 64DD games and cartridge expansion disks (`.ndd`)
-  * Cartridge and Disk saving
-  * 64DD and Dobutsu no Mori/Animal Forest RTC
-  * Automatic cartridge region, CIC, save type and accessory detection
-  * Controller Pak, Rumble Pak, Transfer Pak, SNAC, Randnet keyboard and Mouse support
-  * Game cheats
-  * Original VI and Clean HDMI video paths
-  * Configurable VI processing, texture filtering, dithering and aspect ratio
+## Layout
 
-## BIOS
+  * `rtl/` - the core. `n64top.vhd` is its top level. The block RAMs are inferred SystemVerilog
+    (`ram_sdp.sv`, `ram_tdp.sv`, `ram_tdp_mixed.sv`, `dcache_data.sv`).
+  * `rtl/r2/` - the R2 wrapper. `R2_N64_Block.sv` is what the platform instantiates, `r2_n64_pkg.sv` holds the
+    register map, `n64_r2.tcl` is the Quartus source list and `n64_r2.sdc` the wrapper's timing exceptions.
+  * `tb/` - Verilator tests for the SystemVerilog parts. The VHDL core is not simulated here.
 
-Six ROMs are required: the Nintendo 64 PIF ROMs and Nintendo 64DD IPL ROMs. BIOS files are not included with the core.
+## Building
 
-Place the files in the N64 game directory:
+The pins, PLLs, HPS and video output belong to the R2 platform in
+[replay_common](https://github.com/FPGAArcade/replay_common): `targets/R2/top/R2_top.sv` instantiates
+`R2_N64_Block` when `R2_N64` is defined, and `cores/n64` there is the build entry. Both are on a branch named
+`r2-n64` that is not published yet, so the core cannot be built from the public repositories today. The build
+entry expects this repository in `N64_R2_ROOT`, or as a directory named `N64_R2` beside the one that holds
+`replay_common`:
 
-    /media/fat/games/N64/boot.rom  => NTSC Nintendo 64 PIF ROM
-    /media/fat/games/N64/boot1.rom => PAL Nintendo 64 PIF ROM
-    /media/fat/games/N64/boot2.rom => MPAL Nintendo 64 PIF ROM
-    /media/fat/games/N64/boot3.rom => Japan Retail Nintendo 64DD IPL ROM
-    /media/fat/games/N64/boot4.rom => DEV Nintendo 64DD IPL ROM
-    /media/fat/games/N64/boot5.rom => US Retail Nintendo 64DD IPL ROM
+    cd replay_common/cores/n64
+    N64_R2_ROOT=/path/to/N64_R2 python3 rmake.py qrt --target=R2P
 
-`boot3.rom` is loaded automatically when the core starts.
+The build needs Quartus Prime Pro 26.1.
 
-You can also place an IPL named `dd_bios.rom` in the same folder as an NDD image:
+## Tests
 
-    /media/fat/games/N64/Game Name/Game Name.ndd
-    /media/fat/games/N64/Game Name/dd_bios.rom
+    cmake -S . -B build/tb -G Ninja && cmake --build build/tb && ctest --test-dir build/tb
 
-When that disk is selected, `dd_bios.rom` replaces the startup IPL for that disk. If it is not present, the core keeps using `boot3.rom`, `boot4.rom` or `boot5.rom`.
+## Registers
 
-The OSD also provides **Load 64DD IPL** for manually selecting an IPL ROM.
+The block's registers are at offset 0x1000 of the platform's lightweight HPS bridge window. The map is in
+`rtl/r2/r2_n64_pkg.sv` and the write protocol in the header of `rtl/r2/r2_n64_regs.sv`. Offsets 0x300 to 0x3FF
+belong to the platform's video capture stage.
 
-## Disk Images
-
-Select **Load 64DD Disk** in the OSD to mount an image with an `.ndd` extension.
-
-The following layouts are supported:
-
-  * Compact NDD: 64,931,840 bytes
-
-The disk type, system data, bad tracks and retail/development format are detected automatically. The source NDD image is not modified when a game writes to disk.
-
-## Loading Disk Games
-
-For a standalone 64DD game:
-
-  1. Start the N64DD core.
-  2. Select **Load 64DD Disk** and choose the NDD image.
-  3. The core loads `dd_bios.rom` from the disk folder when present, otherwise it uses the `boot3.rom`, `boot4.rom` or `boot5.rom`.
-
-
-You may also wait for the IPL to display its insert-disk message before loading the NDD image.
-
-## Cartridge Expansion Disks
-
-For a cartridge expansion such as the F-Zero X Expansion Kit:
-
-  1. Select **Load 64DD Disk** and load the expansion disk.
-  2. Select **Load** and load the matching Nintendo 64 cartridge.
-
-The core detects an expansion disk from its disk ID, keeps it mounted while the matching cartridge is loaded and boots from the cartridge instead of the IPL.
-
-The cartridge can also be loaded automatically by giving it the same base name as the NDD image with a `.rom` extension:
-
-    /media/fat/games/N64/Game Name/Game Name.ndd
-    /media/fat/games/N64/Game Name/Game Name.rom
-
-Main_MiSTer loads the disk first, preloads a local `dd_bios.rom` when present, then loads the matching `.rom` file. The cartridge is loaded last and initiates the core reset.
-
-## Disk Saving
-
-64DD writes are stored separately from the original NDD image. The preferred save is the writable RAM area of the disk, stored under the core save directory with the same base name as the NDD image:
-
-    /media/fat/saves/N64/Game Name.ram
-
-The `.ram` file is compatible with 64DD MFS Manager. Its size depends on the disk type. If no `.ram` file exists, the initial writable RAM contents come from the selected NDD image. On later loads, the matching `.ram` file is restored over that writable area.
-
-With **Autosave** enabled, opening the OSD saves changed disk data. You can also use **Save Backup RAM** to save manually. Keep the system powered on while the saving message is displayed.
-
-Before changing disks, the current disk is saved automatically.
-
-## Cartridge Saving
-
-Cartridge EEPROM, SRAM and Flash RAM saves use the normal MiSTer N64 save handling. Controller Pak data is also stored through the normal backup RAM interface.
-
-When **Auto Detect** is enabled, Main_MiSTer selects the cartridge region, CIC, Expansion Pak size, save memory and preferred controller accessory from the N64 database and ROM header.
-
-## RTC
-
-The 64DD real-time clock is initialized from the MiSTer system clock when the core starts. Date and time changes made in the IPL are retained while the core remains active, and the emulated clock continues to tick.
-
-## Pad Options
-
-The following pad types can be assigned through the OSD:
-
-  * N64Pad
-  * None
-  * ControllerPak
-  * RumblePak
-  * TransferPak
-  * SNAC
-  * Keyboard
-  * Mouse
-
-Mouse buttons can also be mapped to the Pad 1 A, B and Z buttons.
-
-## Video Output
-
-The core supports HDMI and analog video output.
-
-The **Original (VI)** path exposes options for color depth, bilinear filtering, deblur, gamma, dedither, antialiasing, divot filtering and noise dithering. **Clean HDMI** provides the alternative digital output path.
-
-Texture filtering, dithering and LOD texture processing can also be disabled independently. These options may change the appearance of effects that depend on the original Nintendo 64 rendering pipeline.
-
-## Debug Options
-
-The debug menu is intended for developers. Leave these options at their defaults for normal use, as changing cache, DDR3 or timing settings may cause games to hang or behave incorrectly.
+The three PIF ROM images go in through PIF_ADDR and PIF_DATA as big-endian words (the first byte of the file in
+bits 31:24): NTSC at word 0, PAL at word 512, MPAL at word 1024. They are not included with the core.
 
 ## Error Messages
 
