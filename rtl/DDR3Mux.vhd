@@ -54,6 +54,7 @@ entity DDR3Mux is
    );
    port 
    (
+      debug            : out std_logic_vector(15 downto 0);
       clk1x            : in  std_logic;
       clk2x            : in  std_logic;
       clk2xIndex       : in  std_logic;
@@ -88,6 +89,7 @@ entity DDR3Mux is
       rdram_granted    : out tDDDR3Single;
       rdram_granted2X  : out tDDDR3Single;
       rdram_done       : out tDDDR3Single;
+      rdram_pending    : out tDDDR3Single; -- the request is held here or its rdram_done is on the way
       rdram_dataRead   : out std_logic_vector(63 downto 0);
       
       rspfifo_req      : in  std_logic;
@@ -178,6 +180,16 @@ architecture arch of DDR3Mux is
 begin 
 
    ddr3_ADDR(28 downto 25) <= "0011";
+
+   -- bring-up aid: the requests waiting, the state, and which fifos say they hold something
+   debug <= req_latched(8) & req_latched(7) & req_latched(6) & req_latched(5) & req_latched(4) & req_latched(3) & req_latched(2) & req_latched(1) & req_latched(0)
+            & std_logic_vector(to_unsigned(tddr3State'pos(ddr3State), 3))
+            & (not PIfifo_empty) & (not rdpfifo_empty) & (not rdpfifoZ_empty) & (not VIFBfifo_empty);
+
+   gpending : for i in 0 to DDR3MUXCOUNT - 1 generate
+   begin
+      rdram_pending(i) <= '1' when (req_latched(i) = '1' or done(i) /= "00") else '0';
+   end generate;
    
    process (clk1x)
    begin

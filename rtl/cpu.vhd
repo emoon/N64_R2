@@ -68,7 +68,9 @@ entity cpu is
       SS_wren_CPU           : in  std_logic;
       SS_rden_CPU           : in  std_logic;
       SS_DataRead_CPU       : out std_logic_vector(63 downto 0);
-      SS_idle               : out std_logic
+      SS_idle               : out std_logic;
+
+      debug_pc              : out std_logic_vector(31 downto 0)
    );
 end entity;
 
@@ -3483,6 +3485,8 @@ begin
 --##############################################################
 
    SS_idle <= '1';
+
+   debug_pc <= std_logic_vector(PC(31 downto 0));
 
    process (clk93)
    begin

@@ -10,7 +10,7 @@ use work.pSDRAM.all;
 entity n64top is
    generic
    (
-      use2Xclock              : std_logic;
+      use2Xclock              : std_logic := '1';  -- '1' and no override from SystemVerilog: a SV 1'b1 reaches this generic as 'X'
       is_simu                 : std_logic := '0'
    ); 
    port  
@@ -111,6 +111,12 @@ entity n64top is
       MOUSETYPE               : in  std_logic_vector(2 downto 0);
       PADDPADSWAP             : in  std_logic;
       rumble                  : out std_logic_vector(3 downto 0);
+      debug_pc                : out std_logic_vector(31 downto 0);
+      debug_ss                : out std_logic_vector(5 downto 0);
+      debug_ss_cnt            : out std_logic_vector(31 downto 0);
+      debug_mux               : out std_logic_vector(15 downto 0);
+      debug_sdr               : out std_logic_vector(15 downto 0);
+      memory_quiet            : out std_logic;  -- the reset sequencer and SDRamMux have finished with the memories
       pad_A                   : in  std_logic_vector(3 downto 0);
       pad_B                   : in  std_logic_vector(3 downto 0);
       pad_Z                   : in  std_logic_vector(3 downto 0);
@@ -272,6 +278,7 @@ architecture arch of n64top is
    signal rdram_granted          : tDDDR3Single;
    signal rdram_granted2x        : tDDDR3Single;
    signal rdram_done             : tDDDR3Single;
+   signal rdram_pending          : tDDDR3Single;
    signal rdram_dataRead         : std_logic_vector(63 downto 0);
    
    signal rspfifo_req            : std_logic; 
@@ -517,6 +524,10 @@ architecture arch of n64top is
    --signal SS_idle_cpu            : std_logic;
    
    signal savestate_pause        : std_logic;
+   signal ss_debug_state         : std_logic_vector(4 downto 0);
+   signal ss_retries             : std_logic_vector(15 downto 0);
+   signal ss_done_cnt            : unsigned(15 downto 0) := (others => '0');
+   signal ss_memory_idle         : std_logic;
    signal loading_savestate      : std_logic;
    
    signal savestate_savestate    : std_logic; 
@@ -568,6 +579,25 @@ begin
          if (clk1xToggle2x = clk1xToggle) then
             clk2xIndex <= '1';
          end if;
+      end if;
+   end process;
+
+   debug_ss <= savestate_pause & ss_debug_state;
+   debug_ss_cnt <= std_logic_vector(ss_done_cnt) & ss_retries;
+
+   -- bring-up aid: how many RDRAM requests of the reset sequencer were answered
+   process (clk1x)
+   begin
+      if rising_edge(clk1x) then
+         if (rdram_done(DDR3MUX_SS)    = '1') then ss_done_cnt <= ss_done_cnt + 1; end if;
+      end if;
+   end process;
+
+   -- registered: the output is sampled in another clock domain
+   process (clk1x)
+   begin
+      if rising_edge(clk1x) then
+         memory_quiet <= ss_memory_idle and sdrammux_idle;
       end if;
    end process;
 
@@ -1388,6 +1418,7 @@ begin
    )
    port map
    (
+      debug            => debug_mux,
       clk1x            => clk1x,           
       clk2x            => clk2x,  
       clk2xIndex       => clk2xIndex, 
@@ -1422,6 +1453,7 @@ begin
       rdram_granted    => rdram_granted,      
       rdram_granted2x  => rdram_granted2x,      
       rdram_done       => rdram_done,      
+      rdram_pending    => rdram_pending,
       rdram_dataRead   => rdram_dataRead,
    
       rspfifo_req      => rspfifo_req,   
@@ -1466,6 +1498,7 @@ begin
       error                => error_sdramMux,
       
       isIdle               => sdrammux_idle,
+      debug                => debug_sdr,
                            
       sdram_ena            => sdram_ena,      
       sdram_rnw            => sdram_rnw,      
@@ -1638,6 +1671,7 @@ begin
       irqRequest           => irqRequest,
       irqCartRequest       => irqCartRequest,
       cpuPaused            => '0',
+      debug_pc             => debug_pc,
          
       error_instr          => errorCPU_instr,
       error_stall          => errorCPU_stall,
@@ -1715,6 +1749,9 @@ begin
       SS_idle                 => SS_idle,
       system_paused           => '1',
       savestate_pause         => savestate_pause,
+      debug_state             => ss_debug_state,
+      debug_retries           => ss_retries,
+      memory_idle             => ss_memory_idle,
       
       SS_DataWrite            => SS_DataWrite,   
       SS_Adr                  => SS_Adr,         
@@ -1741,6 +1778,7 @@ begin
       rdram_writeMask         => rdram_writeMask(DDR3MUX_SS), 
       rdram_dataWrite         => rdram_dataWrite(DDR3MUX_SS), 
       rdram_done              => rdram_done(DDR3MUX_SS),      
+      rdram_pending           => rdram_pending(DDR3MUX_SS),
       rdram_dataRead          => rdram_dataRead         
    );      
 

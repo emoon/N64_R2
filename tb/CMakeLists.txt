@@ -147,9 +147,24 @@ verilate(tb_r2_n64_block TOP_MODULE R2_N64_Block PREFIX Vblock
     SOURCES ${r2_n64_regs_rtl} ${n64_hram_mem_rtl} ${CMAKE_SOURCE_DIR}/rtl/r2/n64_reset_sync.sv
             ${CMAKE_SOURCE_DIR}/rtl/r2/n64_toggle_sync.sv
             ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_regs_pkg.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_regs.sv
+            ${CMAKE_SOURCE_DIR}/rtl/r2/n64_hram_host.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pc_trace.sv
             ${CMAKE_CURRENT_SOURCE_DIR}/n64top_stub.sv ${CMAKE_SOURCE_DIR}/rtl/r2/R2_N64_Block.sv
     VERILATOR_ARGS -Wall -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME -Wno-PROCASSINIT -O3 --public-flat-rw)
 add_test(NAME r2_n64_block COMMAND tb_r2_n64_block)
+
+# The PC trace against a model, in each of its modes.
+add_executable(tb_n64_pc_trace tb_n64_pc_trace.cpp)
+verilate(tb_n64_pc_trace TOP_MODULE n64_pc_trace PREFIX Vtrace SOURCES ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pc_trace.sv
+    VERILATOR_ARGS -Wall -O3)
+add_test(NAME n64_pc_trace COMMAND tb_n64_pc_trace)
+
+# The host tool's choice of a read capture setting (tools/r2_host/capture_eye.h), no Verilator model.
+add_executable(tb_capture_eye tb_capture_eye.cpp)
+add_test(NAME capture_eye COMMAND tb_capture_eye)
+
+# The host tool's reading of a ROM image (tools/r2_host/rom_format.h), no Verilator model.
+add_executable(tb_rom_format tb_rom_format.cpp)
+add_test(NAME rom_format COMMAND tb_rom_format)
 
 # Hand-kept copies: the stand-in's ports, the Quartus source list and the names the SDC files match.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

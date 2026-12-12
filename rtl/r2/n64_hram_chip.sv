@@ -1,10 +1,12 @@
-// One APMemory x16 OPI PSRAM chip (32 MiB) as a burst memory of 32 bit beats. The command and
+// One APMemory x16 OPI PSRAM chip (64 MiB, of which the N64 map uses 32 or 64) as a burst memory of 32 bit beats. The command and
 // data timing follows r2_hram2_bank.sv of the r2-playstation2 project, which runs on the R2 at
 // 200 MHz; this module drives one chip instead of a striped pair and takes bursts of any length
-// inside a row. Fixed read latency only (2 x i_cfg_rlat clocks).
+// inside a 1 KiB page. Fixed read latency only (2 x i_cfg_rlat clocks).
 //
 // A command is `i_cmd_beats` beats (4 bytes each, little endian) from beat `i_cmd_addr`.
-//   - A burst must not leave its 2 KiB row (512 beats): the caller splits at row ends.
+//   - A burst must not cross a 1 KiB boundary (256 beats): the caller splits there. The chips on the R2
+//     (APS512XXC) wrap a burst at 512 words, although the address has 1024 words to a row.
+//     "Page" below is that 1 KiB.
 //   - Write: the engine takes one beat with each `o_wnext`. The data must be there when it
 //     asks, the first time a few clocks after the command was taken; it cannot wait.
 //   - Read: `i_cmd_beats` beats come out on `o_rvalid`, in order, and cannot be held back.
@@ -34,12 +36,13 @@ module n64_hram_chip #(
     input  logic        i_cfg_cap_swap,  // read data arrives half a clock later
     input  logic        i_reinit,
     output logic        o_init_done,
+    output logic [3:0]  o_dbg_tx_state,
 
     input  logic        i_cmd_valid,
     output logic        o_cmd_ready,
     input  logic        i_cmd_we,
-    input  logic [22:0] i_cmd_addr,
-    input  logic [9:0]  i_cmd_beats,     // 1..512
+    input  logic [23:0] i_cmd_addr,
+    input  logic [9:0]  i_cmd_beats,     // 1..256
     output logic        o_wnext,
     input  logic [31:0] i_wdata,
     input  logic [3:0]  i_wstrb,
@@ -75,9 +78,9 @@ module n64_hram_chip #(
     localparam logic [7:0] CMD_GLOBAL_RESET = 8'hFF;
 
     // The chip counts 16 bit words: 14 bits of row, one unused bit, then 1024 words in a row.
-    // A beat is two words.
-    function automatic logic [31:0] beat_to_chip_addr(input logic [22:0] beat);
-        return {7'd0, beat[22:9], 1'b0, beat[8:0], 1'b0};
+    // A beat is two words. Beat bit 23 is the 15th row bit: the chip is 64 MiB.
+    function automatic logic [31:0] beat_to_chip_addr(input logic [23:0] beat);
+        return {6'd0, beat[23:9], 1'b0, beat[8:0], 1'b0};
     endfunction
 
     // ------------------------------------------------------------------
@@ -195,6 +198,7 @@ module n64_hram_chip #(
     assign o_mr_ready  = take_mr;
     assign o_cmd_ready = take_cmd;
     assign o_init_done = (init_st == INIT_DONE) && i_cap_locked && !reinit_pending;
+    assign o_dbg_tx_state = tx_st;
 
     // One beat ahead of each clock of TX_WRITE.
     assign o_wnext = ((tx_st == TX_WLAT) && (tx_cnt == (wlat_clocks - 10'd1))) ||
@@ -456,8 +460,8 @@ module n64_hram_chip #(
 `ifndef SYNTHESIS
     always_ff @(posedge i_clk) begin
         if (!i_rst && take_cmd) begin
-            assert (i_cmd_beats != 10'd0 && (11'(i_cmd_addr[8:0]) + 11'(i_cmd_beats)) <= 11'd512)
-            else $error("n64_hram_chip: %0d beats from beat %0d leave the row", i_cmd_beats, i_cmd_addr);
+            assert (i_cmd_beats != 10'd0 && (11'(i_cmd_addr[7:0]) + 11'(i_cmd_beats)) <= 11'd256)
+            else $error("n64_hram_chip: %0d beats from beat %0d leave the 1 KiB page", i_cmd_beats, i_cmd_addr);
         end
     end
 `endif

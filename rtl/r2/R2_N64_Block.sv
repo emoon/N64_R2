@@ -1,7 +1,7 @@
 // The N64 core as the R2 platform sees it. The platform (replay_common, targets/R2/top/R2_top.sv) owns
 // every pin and PLL and gives the block its clocks; the block returns video and audio and is driven
 // by the HPS through the platform's register window (r2_n64_regs.sv, map in r2_n64_pkg.sv, and
-// n64_hram_regs.sv, map in n64_hram_regs_pkg.sv).
+// n64_hram_regs.sv and n64_hram_host.sv, map in n64_hram_regs_pkg.sv).
 //
 // Clocks: i_clk_1x 62.5 MHz, i_clk_93 93.75 MHz and i_clk_2x 125 MHz must come from one PLL with
 // aligned edges (2 : 3 : 4). i_clk_vid is the video clock (48.68 MHz for NTSC) and has no relation
@@ -24,7 +24,9 @@ module R2_N64_Block
     input  logic        i_clk_vid,
     input  logic        i_clk_hram,     // 200 MHz
     input  logic        i_clk_hram_cap, // 200 MHz, phase o_hram_cap_sel x 45 degrees behind i_clk_hram
-    input  logic        i_pll_locked,   // all clocks are stable
+    input  logic [2:0]  i_pll_locked,   // [0] core clocks, [1] video clock, [2] HyperRAM clocks; shown in STATUS[10:8]
+                                        // The platform must drive all three: a 1 bit connection leaves [2:1] at 0 and
+                                        // the block stays in reset.
 
     // register window (host clock)
     input  logic        i_clk_host,
@@ -68,7 +70,8 @@ module R2_N64_Block
     // resets: everything is held while the host is in reset or a PLL is not locked, so both sides
     // of the register file always reset together
     //
-    wire rst_async = i_rst_host | ~i_pll_locked;
+    wire pll_locked = &i_pll_locked;
+    wire rst_async  = i_rst_host | ~pll_locked;
 
     logic rst_host, rst_core, rst_mem, rst_hram, rst_cap_rise, rst_cap;
 
@@ -90,11 +93,12 @@ module R2_N64_Block
     wire         core_regs_sel = regs_sel && !hram_regs_sel;
     logic [31:0] regs_rdata;
     logic [31:0] hram_regs_rdata;
+    logic [31:0] hram_host_rdata;
 
     always_comb begin
         o_rdata = 32'd0;
         if (core_regs_sel) o_rdata = regs_rdata;
-        if (hram_regs_sel) o_rdata = hram_regs_rdata;
+        if (hram_regs_sel) o_rdata = hram_regs_rdata | hram_host_rdata;  // each reads 0 at the other's offsets
     end
 
     ctrl_t      ctrl;
@@ -102,30 +106,17 @@ module R2_N64_Block
     pad_t       pad [4];
     pif_write_t pif;
     logic [3:0] rumble;
+    logic       mem_quiet;
+    logic [31:0] cpu_pc, dbg_mem;
+    logic [5:0]  ss_dbg;
+    logic [31:0] ss_cnt_dbg;
+    logic [15:0] mux_dbg, sdr_dbg;
+    logic [15:0] ddr3_busy_cycles;
+    logic [26:0] rom_size;
+    logic [13:0] trace_ctl;
+    logic [31:0] trace_q;
 
-    r2_n64_regs u_regs (
-        .i_clk_host  (i_clk_host),
-        .i_rst_host  (rst_host),
-        .i_addr      (i_addr[7:0]),
-        .i_we        (i_we & core_regs_sel),
-        .i_wdata     (i_wdata),
-        .o_rdata     (regs_rdata),
-        .i_pll_locked(i_pll_locked),
-        .i_rumble    (rumble),
-        .i_clk       (i_clk_1x),
-        .i_rst       (rst_core),
-        .o_ctrl      (ctrl),
-        .o_sys       (sys),
-        .o_pad       (pad),
-        .o_pif       (pif)
-    );
-
-    logic core_reset;
-    always_ff @(posedge i_clk_1x) core_reset <= rst_core | ctrl.reset;
-
-    //
-    // memory
-    //
+    // the RDRAM port of the core (DDR3Mux.vhd)
     logic        ddr3_busy;
     logic [63:0] ddr3_dout;
     logic        ddr3_dout_ready;
@@ -136,6 +127,52 @@ module R2_N64_Block
     logic        ddr3_we;
     logic        ddr3_rd;
 
+    // how many clocks the RDRAM port has been busy (memory clock): a bring-up aid
+    always_ff @(posedge i_clk_2x) begin
+        if (rst_mem) ddr3_busy_cycles <= '0;
+        else if (ddr3_busy) ddr3_busy_cycles <= ddr3_busy_cycles + 1'b1;
+    end
+
+    r2_n64_regs u_regs (
+        .i_clk_host  (i_clk_host),
+        .i_rst_host  (rst_host),
+        .i_addr      (i_addr[7:0]),
+        .i_we        (i_we & core_regs_sel),
+        .i_wdata     (i_wdata),
+        .o_rdata     (regs_rdata),
+        .i_pll_locked(i_pll_locked),
+        .i_rumble    (rumble),
+        .i_mem_quiet (mem_quiet),
+        .i_dbg_pc    (cpu_pc),
+        .i_dbg_ss    ({ddr3_busy_cycles, 4'd0, ddr3_dout_ready, ddr3_rd, ddr3_we, ddr3_busy, 2'd0, ss_dbg}),
+        .i_dbg_trace (trace_q),
+        .i_dbg_mem   (dbg_mem),
+        .i_dbg_req   (ss_cnt_dbg),
+        .i_dbg_mux   ({sdr_dbg, mux_dbg}),
+        .i_clk       (i_clk_1x),
+        .i_rst       (rst_core),
+        .o_ctrl      (ctrl),
+        .o_sys       (sys),
+        .o_pad       (pad),
+        .o_pif       (pif),
+        .o_rom_size  (rom_size),
+        .o_trace_ctl (trace_ctl)
+    );
+
+    logic core_reset;
+    always_ff @(posedge i_clk_1x) core_reset <= rst_core | ctrl.reset;
+
+    n64_pc_trace u_trace (
+        .i_clk  (i_clk_93),
+        .i_rst  (core_reset),
+        .i_pc   (cpu_pc),
+        .i_ctl  (trace_ctl),
+        .o_entry(trace_q)
+    );
+
+    //
+    // memory
+    //
     logic        sdram_ena;
     logic        sdram_rnw;
     logic [26:0] sdram_addr;
@@ -186,6 +223,34 @@ module R2_N64_Block
         .i_mr_rdata    (hram_mr_rdata)
     );
 
+    logic        host_active, host_cmd_valid, host_cmd_ready, host_cmd_we, host_wnext, host_rvalid;
+    logic [1:0]  host_cmd_chip;
+    logic [22:0] host_cmd_addr;
+    logic [9:0]  host_cmd_beats;
+    logic [31:0] host_wdata, host_rdata;
+
+    n64_hram_host u_hram_host (
+        .i_clk_host  (i_clk_host),
+        .i_rst_host  (rst_host),
+        .i_addr      (i_addr[7:0]),
+        .i_we        (i_we & hram_regs_sel),
+        .i_wdata     (i_wdata),
+        .o_rdata     (hram_host_rdata),
+        .i_clk       (i_clk_hram),
+        .i_rst       (rst_hram),
+        .o_active    (host_active),
+        .o_cmd_valid (host_cmd_valid),
+        .i_cmd_ready (host_cmd_ready),
+        .o_cmd_chip  (host_cmd_chip),
+        .o_cmd_we    (host_cmd_we),
+        .o_cmd_addr  (host_cmd_addr),
+        .o_cmd_beats (host_cmd_beats),
+        .i_wnext     (host_wnext),
+        .o_wdata     (host_wdata),
+        .i_rvalid    (host_rvalid),
+        .i_rdata     (host_rdata)
+    );
+
     n64_hram_mem u_mem (
         .i_clk_mem           (i_clk_2x),
         .i_rst_mem           (rst_mem),
@@ -224,6 +289,7 @@ module R2_N64_Block
         .i_cap_resync        (hram_cap_resync),
         .o_init_done         (hram_init_done),
         .o_rsp_overflow      (hram_rsp_overflow),
+        .o_dbg               (dbg_mem),
         .i_mr_req            (hram_mr_req),
         .o_mr_ready          (hram_mr_ready),
         .i_mr_we             (hram_mr_we),
@@ -231,6 +297,17 @@ module R2_N64_Block
         .i_mr_wdata          (hram_mr_wdata),
         .o_mr_rvalid         (hram_mr_rvalid),
         .o_mr_rdata          (hram_mr_rdata),
+        .i_host_active       (host_active),
+        .i_host_cmd_valid    (host_cmd_valid),
+        .o_host_cmd_ready    (host_cmd_ready),
+        .i_host_cmd_chip     (host_cmd_chip),
+        .i_host_cmd_we       (host_cmd_we),
+        .i_host_cmd_addr     (host_cmd_addr),
+        .i_host_cmd_beats    (host_cmd_beats),
+        .o_host_wnext        (host_wnext),
+        .i_host_wdata        (host_wdata),
+        .o_host_rvalid       (host_rvalid),
+        .o_host_rdata        (host_rdata),
         .o_pad_clk_active    (o_hram_clk_active),
         .o_pad_cs_op0_n      (o_hram_cs_op0_n),
         .o_pad_cs_op1_n      (o_hram_cs_op1_n),
@@ -260,9 +337,9 @@ module R2_N64_Block
     logic [15:0] sound_l;
     logic [15:0] sound_r;
 
-    n64top #(
-        .use2Xclock(1'b1)
-    ) u_n64 (
+    // use2Xclock keeps the default of the VHDL entity ('1'). A parameter set from here arrives as 'X': Quartus maps
+    // a SystemVerilog 1'b1 to the enumeration position 1 of std_logic.
+    n64top u_n64 (
         .clk1x                 (i_clk_1x),
         .clk93                 (i_clk_93),
         .clk2x                 (i_clk_2x),
@@ -333,7 +410,7 @@ module R2_N64_Block
 
         .cartAvailable         (sys.cart_available),
         .romcopy_start         (1'b0),
-        .romcopy_size          (27'd0),
+        .romcopy_size          (rom_size),  // the core takes the size of the cartridge image from here (PI.vhd)
         .ddDiskAvailable       (1'b0),
         .ddIplAvailable        (1'b0),
         .ddDevMode             (1'b0),
@@ -355,6 +432,12 @@ module R2_N64_Block
         .MOUSETYPE             (3'd0),
         .PADDPADSWAP           (sys.dpad_swap),
         .rumble                (rumble),
+        .debug_pc              (cpu_pc),
+        .debug_ss              (ss_dbg),
+        .debug_ss_cnt          (ss_cnt_dbg),
+        .debug_mux             (mux_dbg),
+        .debug_sdr             (sdr_dbg),
+        .memory_quiet          (mem_quiet),
         .pad_A                 ({pad[3].a,          pad[2].a,          pad[1].a,          pad[0].a}),
         .pad_B                 ({pad[3].b,          pad[2].b,          pad[1].b,          pad[0].b}),
         .pad_Z                 ({pad[3].z,          pad[2].z,          pad[1].z,          pad[0].z}),

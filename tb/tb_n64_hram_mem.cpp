@@ -5,12 +5,14 @@
 // What is checked:
 //   - RDRAM port: word writes with byte enables, one after the other without a gap, and reads
 //     of 1 to 255 words; every word read is compared, and none comes that was not asked for
-//   - reads that leave a 2 KiB row, and reads of words written just before
+//   - reads that leave a 1 KiB page (a burst must stay in one), also twice, and reads of words written just before
 //   - cartridge port: writes and bursts of reads with the handshake of SDRamMux (the next read
-//     goes out on reqprocessed), at aligned addresses and at addresses with bit 1 set, on all
-//     three chips, across both borders between chips, at the last word of the map and with the
-//     halves of a word in two rows
+//     goes out on reqprocessed), at aligned addresses and at addresses with bit 1 set, on both
+//     chips, across both borders of the map, at the last word of the map and with the halves of a
+//     word in two pages
 //   - a re-init of the chips while both ports are busy loses nothing
+//   - the same write offered twice, as the core's reset sequence does when no answer came in time:
+//     how many answers come back on each port, and that the memory holds the word
 //   - at the end the chip memories hold exactly what the test wrote, at the documented places,
 //     and every other byte is still 0
 //   - the chips see no protocol violation
@@ -40,7 +42,7 @@
 // Time in quarter nanoseconds.
 static const unsigned kHramPeriod = 20, kMemPeriod = 32, kCorePeriod = 64, kCapPhase = TB_CAP_PHASE;
 static const unsigned kChips = 4;
-static const unsigned kRowWords = 256, kRowBytes = 2048;
+static const unsigned kPageWords = 128, kPageBytes = 1024, kLastPage = 32767;
 static const uint32_t kMiB = 1u << 20;
 
 // What DDR3Mux does on the RDRAM port.
@@ -57,7 +59,8 @@ struct RdramDriver {
     Op op{};
     bool offering = false;
     unsigned idle = 0, streak = 0;  // streak: writes still to come without a gap, as from a full FIFO of the core
-    unsigned writes = 0, reads = 0, row_crossings = 0, busy_seen = 0, back_to_back = 0;
+    unsigned writes = 0, reads = 0, page_crossings = 0, busy_seen = 0, back_to_back = 0;
+    unsigned two_page_crossings = 0;  // reads that take three chip commands
     bool last_was_write = false;
 
     uint64_t value(unsigned word) const {
@@ -65,7 +68,7 @@ struct RdramDriver {
         return it == shadow.end() ? 0 : it->second;
     }
 
-    // Addresses stay in a few rows so that reads meet written words; 0x100000 is the word the
+    // Addresses stay in a few pages so that reads meet written words; 0x100000 is the word the
     // mux reads for an address behind the RAM.
     bool pick_write() {
         if (streak == 0 && rng.chance(3)) streak = 40;
@@ -75,11 +78,11 @@ struct RdramDriver {
     }
 
     unsigned pick_address(unsigned words) {
-        static const unsigned rows[] = {0, 1, 2, 4095, 0x100000 / kRowWords, 16383};
-        const unsigned row = rows[rng.bits(8) % std::size(rows)];
+        static const unsigned pages[] = {0, 1, 2, 4095, 0x100000 / kPageWords, kLastPage};
+        const unsigned page = pages[rng.bits(8) % std::size(pages)];
         const unsigned first = unsigned(rng.bits(8));
-        const bool chip_end = row == 16383 && first + words > kRowWords;
-        return row * kRowWords + (chip_end ? kRowWords - words : first);
+        const bool chip_end = page == kLastPage && first + words > kPageWords;
+        return page * kPageWords + (chip_end ? kPageWords - words : first);
     }
 
     void offer_scripted() {
@@ -108,7 +111,9 @@ struct RdramDriver {
     void read_taken() {
         for (unsigned i = 0; i < op.words; i++) expected.push_back(value(op.addr + i));
         reads++;
-        row_crossings += op.addr / kRowWords != (op.addr + op.words - 1) / kRowWords;
+        const unsigned page_ends = (op.addr + op.words - 1) / kPageWords - op.addr / kPageWords;
+        page_crossings += page_ends >= 1;
+        two_page_crossings += page_ends >= 2;
     }
 
     void taken() {
@@ -176,7 +181,7 @@ struct CartDriver {
     uint32_t addr = 0, wdata = 0;
     unsigned be = 0, remain = 0, idle = 0;
     bool ena = false, rnw = false;
-    unsigned writes = 0, reads = 0, split = 0, chip3 = 0, border_1_2 = 0, border_2_3 = 0, last_word = 0, row_split = 0;
+    unsigned writes = 0, reads = 0, split = 0, chip3 = 0, border_1_2 = 0, border_2_3 = 0, last_word = 0, page_split = 0;
 
     uint32_t word(uint32_t at) const {
         uint32_t value = 0;
@@ -188,12 +193,12 @@ struct CartDriver {
     }
 
     // 9th bits, saves, paks, Game Boy ROM, and cartridge ROM on both of its chips. Now and then
-    // an edge of the map: the last word of chip 1 and the word that lies half in chip 2, the
-    // last word of chip 3, and words whose halves are in two rows (on chip 1 and in the ROM).
+    // an edge of the map: the last word below 16 MiB and the word that lies half in the ROM, the
+    // last word of chip 3, and words whose halves are in two pages (below 16 MiB and in the ROM).
     uint32_t pick_address() {
         static const uint32_t bases[] = {0, 4 * kMiB, 5 * kMiB, 8 * kMiB, 16 * kMiB, 48 * kMiB - 16, 48 * kMiB, 80 * kMiB - 128};
-        static const uint32_t edges[] = {16 * kMiB - 4, 16 * kMiB - 2, 80 * kMiB - 4, 4 * kMiB + kRowBytes - 2,
-                                         16 * kMiB + kRowBytes - 2};
+        static const uint32_t edges[] = {16 * kMiB - 4, 16 * kMiB - 2, 80 * kMiB - 4, 4 * kMiB + kPageBytes - 2,
+                                         16 * kMiB + kPageBytes - 2};
         if (rng.chance(12)) return edges[rng.bits(8) % std::size(edges)];
         uint32_t at = bases[rng.bits(8) % std::size(bases)] + 4 * uint32_t(rng.bits(4));
         if (rng.chance(25)) at += 2;
@@ -234,7 +239,7 @@ struct CartDriver {
         border_1_2 += addr < 16 * kMiB && addr + 4 * remain > 16 * kMiB;
         border_2_3 += addr < 48 * kMiB && addr + 4 * remain > 48 * kMiB;
         last_word += addr + 4 * remain == 80 * kMiB;
-        row_split += addr % kRowBytes == kRowBytes - 2;
+        page_split += addr % kPageBytes == kPageBytes - 2;
     }
 
     void store() {
@@ -307,13 +312,13 @@ struct CartPlace {
 static CartPlace cart_place(uint32_t at) {
     if (at >= 48 * kMiB) return {3, at - 48 * kMiB};
     if (at >= 16 * kMiB) return {2, at - 16 * kMiB};
-    return {1, at};
+    return {2, 32 * kMiB + at};  // chip 1 is bad: the first 16 MiB sit in the upper half of chip 2
 }
 
-// The byte address on the cartridge port that the map puts at `offset` of chip 1, 2 or 3.
+// The byte address on the cartridge port that the map puts at `offset` of chip 2 or 3.
 static uint32_t cart_address(unsigned chip, uint32_t offset) {
-    static const uint32_t first[] = {0, 0, 16 * kMiB, 48 * kMiB};
-    return first[chip] + offset;
+    if (chip == 3) return 48 * kMiB + offset;
+    return offset >= 32 * kMiB ? offset - 32 * kMiB : 16 * kMiB + offset;
 }
 
 struct Bench {
@@ -326,6 +331,7 @@ struct Bench {
     bool active = false;             // the drivers make random requests
     bool in_reset = false;           // the drivers do not look at the ports
     bool mem_clock_stopped = false;
+    bool manual = false;             // a test drives the ports itself and the drivers stand still
 
     Bench() {
         cart.rng.gen.seed(0x636172);
@@ -349,12 +355,14 @@ struct Bench {
 
     // What the muxes see just before their clock edges.
     void sample_ports(bool mem_edge, bool core_edge) {
+        if (manual) return;
         if (mem_edge) rdram.sample(dut);
         if (core_edge) cart.clock(dut, active);
     }
 
     // What the muxes put on the ports just after their clock edges.
     void drive_ports(bool mem_edge, bool core_edge) {
+        if (manual) return;
         if (mem_edge) rdram.drive(dut, active);
         if (core_edge) cart.drive(dut);
         dut.eval();
@@ -372,6 +380,15 @@ struct Bench {
         dut.eval();
         if (mem_edge || core_edge) drive_ports(mem_edge, core_edge);
         now++;
+    }
+
+    // Through the next rising edge of the core clock with this period.
+    void to_edge(unsigned period) {
+        bool edge;
+        do {
+            edge = (now + TB_CORE_PHASE) % period == 0;
+            tick();
+        } while (!edge);
     }
 
     void run(uint64_t ticks) {
@@ -411,7 +428,7 @@ struct Bench {
         active = false;
         for (unsigned i = 0; i < 20000 && !(rdram.quiet() && cart.quiet()); i++) run(kHramPeriod);
         TB_CHECK(rdram.quiet() && cart.quiet(), "requests are still open");
-        run(200 * kHramPeriod);
+        run(16 * 60 * kHramPeriod);  // the RDRAM port answers a write when it is queued: up to 16 are still on their way
     }
 
     // A reset may have cut writes that the drivers had counted as made: the words the test has
@@ -437,19 +454,21 @@ static void check_cart_chips(const Bench& bench) {
         TB_CHECK(bench.chips[place.chip].mem.at(place.offset) == value, "chip %u holds %02x for byte %08x, expected %02x",
                  place.chip, bench.chips[place.chip].mem.at(place.offset), at, value);
     }
-    // chip 1 has the first 16 MiB of the port only
-    for (unsigned chip = 1; chip < kChips; chip++)
+    // chip 1 is not used at all; chips 2 and 3 hold only what the port wrote (chip 2 up to 48 MiB)
+    bench.chips.check_no_stray_bytes(1, [](uint32_t) { return false; });
+    for (unsigned chip = 2; chip < kChips; chip++)
         bench.chips.check_no_stray_bytes(chip, [&](uint32_t offset) {
-            return (chip != 1 || offset < 16 * kMiB) && bench.cart.shadow.count(cart_address(chip, offset)) != 0;
+            return bench.cart.shadow.count(cart_address(chip, offset)) != 0;
         });
 }
 
 static void check_chip_use(const Bench& bench, unsigned resets) {
     for (unsigned i = 0; i < kChips; i++) {
         const HramPsramChip& chip = bench.chips[i];
-        TB_CHECK(chip.total_errors() == 0, "chip %u saw %u protocol violations (tcph %u, tcem %u, row %u)", i,
+        TB_CHECK(chip.total_errors() == 0, "chip %u saw %u protocol violations (tcph %u, tcem %u, page %u)", i,
                  chip.total_errors(), chip.err_tcph, chip.err_tcem, chip.err_row_overflow);
-        TB_CHECK(chip.array_reads > 50 && chip.array_writes > 50, "chip %u was hardly used", i);
+        if (i == 1) TB_CHECK(chip.array_reads == 0 && chip.array_writes == 0, "the core used chip 1 (%u reads, %u writes)", chip.array_reads, chip.array_writes);
+        else TB_CHECK(chip.array_reads > 50 && chip.array_writes > 50, "chip %u was hardly used", i);
         TB_CHECK(chip.reset_count == resets, "chip %u was reset %u times, expected %u", i, chip.reset_count, resets);
     }
 }
@@ -461,14 +480,15 @@ static bool all_above(std::initializer_list<std::pair<unsigned, unsigned>> count
 static void check_coverage(const Bench& bench) {
     const RdramDriver& r = bench.rdram;
     const CartDriver& c = bench.cart;
-    TB_CHECK(all_above({{r.writes, 500}, {r.reads, 300}, {r.row_crossings, 20}, {r.busy_seen, 100}, {r.back_to_back, 100}}),
-             "the RDRAM run is too thin (%u writes, %u reads, %u row crossings, %u busy, %u back to back)", r.writes, r.reads,
-             r.row_crossings, r.busy_seen, r.back_to_back);
+    TB_CHECK(all_above({{r.writes, 500}, {r.reads, 300}, {r.page_crossings, 20}, {r.busy_seen, 100}, {r.back_to_back, 100}}),
+             "the RDRAM run is too thin (%u writes, %u reads, %u page crossings, %u busy, %u back to back)", r.writes, r.reads,
+             r.page_crossings, r.busy_seen, r.back_to_back);
+    TB_CHECK(r.two_page_crossings > 10, "only %u RDRAM reads crossed two page ends", r.two_page_crossings);
     TB_CHECK(all_above({{c.writes, 300}, {c.reads, 300}, {c.split, 100}, {c.chip3, 100}}),
              "the cartridge run is too thin (%u writes, %u reads, %u split, %u on chip 3)", c.writes, c.reads, c.split, c.chip3);
-    TB_CHECK(all_above({{c.border_1_2, 5}, {c.border_2_3, 5}, {c.last_word, 5}, {c.row_split, 5}}),
-             "the cartridge run misses an edge (%u and %u across the chip borders, %u at the last word, %u split over rows)",
-             c.border_1_2, c.border_2_3, c.last_word, c.row_split);
+    TB_CHECK(all_above({{c.border_1_2, 5}, {c.border_2_3, 5}, {c.last_word, 5}, {c.page_split, 5}}),
+             "the cartridge run misses an edge (%u and %u across the chip borders, %u at the last word, %u split over pages)",
+             c.border_1_2, c.border_2_3, c.last_word, c.page_split);
     TB_CHECK(!bench.dut.o_rsp_overflow, "the RDRAM read data FIFO ran over");
 }
 
@@ -488,7 +508,7 @@ static void test_random(Bench& bench) {
     check_chip_use(bench, 2);
 }
 
-// One word written and read back on each port (on the cartridge port in chip 1 and in the ROM),
+// One word written and read back on each port (on the cartridge port in the first 16 MiB and in the ROM),
 // at addresses the random run does not use. The drivers compare what is read.
 static void check_ports_work(Bench& bench, unsigned n) {
     const unsigned rdram_word = 0x300000 + n;
@@ -508,6 +528,124 @@ static void check_ports_work(Bench& bench, unsigned n) {
         const CartPlace place = cart_place(at);
         TB_CHECK(bench.chips.read(place.chip, place.offset, 4) == uint32_t(value) + at, "cartridge word %08x is wrong after the reset", at);
     }
+}
+
+// One write on the RDRAM port, held until the port takes it, as DDR3Mux holds it.
+static void rdram_send_write(Bench& bench, unsigned word, uint64_t value) {
+    Vmem& dut = bench.dut;
+    dut.i_ddr3_addr = word | (3u << 25);
+    dut.i_ddr3_din = value;
+    dut.i_ddr3_be = 0xff;
+    dut.i_ddr3_burstcnt = 1;
+    dut.i_ddr3_we = 1;
+    dut.eval();
+    bool busy;
+    do {
+        busy = dut.o_ddr3_busy;
+        bench.to_edge(kMemPeriod);
+    } while (busy);
+    dut.i_ddr3_we = 0;
+}
+
+// The RDRAM port has no answer to a write (DDR3Mux makes rdram_done itself), so a write sent again is
+// one more write of the same word.
+static void rdram_repeated_write(Bench& bench) {
+    const unsigned word = 0x380000;
+    const uint64_t value = 0x0badc0de12345678ull;
+    const unsigned writes = bench.chips[0].array_writes;
+    unsigned answers = 0;
+    for (unsigned n = 0; n < 2; n++) {
+        rdram_send_write(bench, word, value);
+        bench.to_edge(kMemPeriod);
+    }
+    for (unsigned i = 0; i < 400; i++) {
+        bench.to_edge(kMemPeriod);
+        answers += bench.dut.o_ddr3_dout_ready;
+    }
+    bench.rdram.shadow[word] = value;
+    TB_CHECK(answers == 0, "the RDRAM port answered a write offered twice (%u)", answers);
+    TB_CHECK(bench.chips[0].array_writes == writes + 2, "an RDRAM write offered twice gave %u chip writes",
+             bench.chips[0].array_writes - writes);
+    TB_CHECK(bench.rdram_word(word) == value, "RDRAM word %x holds %016llx after a write offered twice", word,
+             (unsigned long long)bench.rdram_word(word));
+}
+
+// `clocks` core clocks; returns how many of them showed o_sdram_done.
+static unsigned cart_count_done(Bench& bench, unsigned clocks) {
+    unsigned done = 0;
+    for (unsigned i = 0; i < clocks; i++) {
+        bench.to_edge(kCorePeriod);
+        done += bench.dut.o_sdram_done;
+    }
+    return done;
+}
+
+// One clock of i_sdram_ena with a write; returns the answers up to `wait` core clocks after it.
+static unsigned cart_send_write(Bench& bench, uint32_t addr, uint32_t value, unsigned wait) {
+    Vmem& dut = bench.dut;
+    dut.i_sdram_addr = addr;
+    dut.i_sdram_wdata = value;
+    dut.i_sdram_be = 0xf;
+    dut.i_sdram_rnw = 0;
+    dut.i_sdram_ena = 1;
+    bench.to_edge(kCorePeriod);
+    dut.i_sdram_ena = 0;
+    for (unsigned k = 0; k < 4; k++) bench.cart.shadow[addr + k] = uint8_t(value >> (8 * k));
+    return dut.o_sdram_done + cart_count_done(bench, wait);
+}
+
+static void check_cart_word(const Bench& bench, uint32_t addr, uint32_t value) {
+    const CartPlace place = cart_place(addr);
+    const uint32_t stored = uint32_t(bench.chips.read(place.chip, place.offset, 4));
+    TB_CHECK(stored == value, "cartridge word %08x holds %08x, expected %08x", addr, stored, value);
+}
+
+// A write that is still waiting to be taken (the queue is full: the chips are on loan to the host)
+// and is offered again stays one write with one answer.
+static void cart_repeated_waiting(Bench& bench) {
+    const uint32_t base = 10 * kMiB, seed = 0x5eed0000;
+    const unsigned writes = bench.chips[2].array_writes;
+    bench.dut.i_host_active = 1;
+    unsigned sent = 0, answers = 0, got = 1;
+    for (; sent < 12 && got; sent++) {
+        got = cart_send_write(bench, base + 4 * sent, seed + sent, 8);
+        answers += got;
+    }
+    TB_CHECK(sent >= 2 && got == 0, "the cartridge port answers every write with the chips on loan (%u sent)", sent);
+    answers += cart_send_write(bench, base + 4 * (sent - 1), seed + sent - 1, 8);
+    TB_CHECK(answers == sent - 1, "a waiting cartridge write was answered when it was offered again");
+    bench.dut.i_host_active = 0;
+    answers += cart_count_done(bench, 600);
+    TB_CHECK(answers == sent, "%u cartridge writes, the last offered twice while it waited, got %u answers", sent, answers);
+    TB_CHECK(bench.chips[2].array_writes == writes + sent, "%u cartridge writes gave %u chip writes", sent,
+             bench.chips[2].array_writes - writes);
+    for (unsigned n = 0; n < sent; n++) check_cart_word(bench, base + 4 * n, seed + n);
+}
+
+// A write that was answered and is then offered again is a second write with a second answer:
+// the port cannot tell it from a new one.
+static void cart_repeated_answered(Bench& bench) {
+    const uint32_t at = 24 * kMiB, value = 0x0ddba115;
+    const unsigned writes = bench.chips[2].array_writes;
+    unsigned answers = 0;
+    for (unsigned n = 0; n < 2; n++) answers += cart_send_write(bench, at, value, 100);
+    answers += cart_count_done(bench, 200);
+    TB_CHECK(answers == 2, "a cartridge write offered again after its answer got %u answers", answers);
+    TB_CHECK(bench.chips[2].array_writes == writes + 2, "it gave %u chip writes", bench.chips[2].array_writes - writes);
+    check_cart_word(bench, at, value);
+}
+
+// The core's reset sequence sends a write again when no answer came in time (savestates.vhd on the
+// RDRAM port, SDRamMux.vhd on the cartridge port). This is what each port makes of that.
+static void test_repeated_writes(Bench& bench) {
+    bench.settle();
+    bench.manual = true;
+    rdram_repeated_write(bench);
+    cart_repeated_waiting(bench);
+    cart_repeated_answered(bench);
+    bench.manual = false;
+    check_rdram_chip(bench);
+    check_cart_chips(bench);
 }
 
 // The read data of the RDRAM port cannot wait. With the memory clock stopped a long read fills
@@ -552,6 +690,7 @@ int main() {
     Bench bench;
     bench.reset();
     test_random(bench);
+    test_repeated_writes(bench);
     test_read_overflow(bench);
     test_reset_in_flight(bench);
     std::printf("PASS %llu ns, RDRAM %u writes %u reads, cartridge %u writes %u reads\n", (unsigned long long)(bench.now / 4),
