@@ -23,10 +23,12 @@ struct HramPinInputs {
 };
 
 // Cycle-accurate behavioral model of a single APMemory x16 OPI PSRAM chip
-// (APS256XXN / APS512XXN, 32 MiB modeled, 2 KiB rows, DDR x16 DQ + 2-bit DQSDM).
+// (APS256XXN / APS512XXN, 64 MiB modeled, 2 KiB rows, DDR x16 DQ + 2-bit DQSDM).
+// A burst that crosses a 1 KiB boundary counts as an error: the chips on the R2 wrap a burst there.
 struct HramPsramChip {
-    static constexpr uint32_t kMemBytes = 32u << 20;  // 32 MiB per chip (128 MiB x4)
+    static constexpr uint32_t kMemBytes = 64u << 20;  // 64 MiB per chip
     static constexpr uint32_t kRowBytes = 2048u;      // 2 KiB per row (8 KiB x4)
+    static constexpr uint32_t kBurstBytes = 1024u;    // a burst stays inside one of these
 
     std::vector<uint8_t> mem;
     std::array<uint8_t, 16> mr{};
@@ -63,6 +65,7 @@ struct HramPsramChip {
     uint32_t addr = 0;
     uint32_t cur_col = 0;
     uint32_t row_base = 0;
+    uint32_t burst_end = 0;  // column where the burst would wrap
     uint32_t active_rlat = 0;
     uint32_t active_wlat = 0;
     bool cur_refresh_2x = false;
@@ -192,6 +195,7 @@ private:
         addr |= (uint32_t(in.dq_op1 & (is_mr ? 0xFFu : 0xFEu)));
         row_base = addr & ~(kRowBytes - 1u);
         cur_col  = (addr & 0x3FFu) << 1;  // x16 word addressing: CA[9:0] = 1024 words/row, CA[10] ignored
+        burst_end = (cur_col & ~(kBurstBytes - 1u)) + kBurstBytes;
         drive_ca_dm(out_now, true);
         record_command_stats();
     }
@@ -230,7 +234,7 @@ private:
 
     void step_array_read(RdOut& out_now) {
         if (cyc_in_tx < 3u + active_rlat) return;
-        if (cur_col + 4u > kRowBytes) {
+        if (cur_col + 4u > burst_end) {
             ++err_row_overflow;
             return;
         }
@@ -244,7 +248,7 @@ private:
 
     void step_array_write(const HramPinInputs& in) {
         if (cyc_in_tx < 2u + active_wlat) return;
-        if (cur_col + 4u > kRowBytes) {
+        if (cur_col + 4u > burst_end) {
             ++err_row_overflow;
             return;
         }

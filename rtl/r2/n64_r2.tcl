@@ -38,6 +38,8 @@ foreach f {
     r2/n64_toggle_sync.sv
     r2/n64_hram_regs_pkg.sv
     r2/n64_hram_regs.sv
+    r2/n64_hram_host.sv
+    r2/n64_pc_trace.sv
 } {
     set_global_assignment -name SYSTEMVERILOG_FILE $n64_rtl/$f
 }

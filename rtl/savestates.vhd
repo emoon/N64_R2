@@ -2,6 +2,8 @@ library IEEE;
 use IEEE.std_logic_1164.all;  
 use IEEE.numeric_std.all;     
 
+use work.pSDRAM.all;
+
 entity savestates is
    generic 
    (
@@ -20,9 +22,9 @@ entity savestates is
       ss_reset_93             : out std_logic := '0';
       cpu_PRENMI              : out std_logic := '0';
       PIF_Softreset           : out std_logic := '0';
-         
+
       RAMSIZE8                : in  std_logic;
-         
+
       hps_busy                : in  std_logic;
       sdrammux_idle           : in  std_logic;
       
@@ -37,6 +39,9 @@ entity savestates is
       SS_idle                 : in  std_logic;
       system_paused           : in  std_logic;
       savestate_pause         : out std_logic := '0';
+      debug_state             : out std_logic_vector(4 downto 0);
+      debug_retries           : out std_logic_vector(15 downto 0);
+      memory_idle             : out std_logic;
       
       SS_DataWrite            : out std_logic_vector(63 downto 0) := (others => '0');
       SS_Adr                  : out unsigned(11 downto 0) := (others => '0');
@@ -63,6 +68,7 @@ entity savestates is
       rdram_writeMask         : out std_logic_vector(7 downto 0) := (others => '0'); 
       rdram_dataWrite         : out std_logic_vector(63 downto 0) := (others => '0');
       rdram_done              : in  std_logic;
+      rdram_pending           : in  std_logic;
       rdram_dataRead          : in  std_logic_vector(63 downto 0)
    );
 end entity;
@@ -131,6 +137,12 @@ architecture arch of savestates is
       INITRAMSIZE2
    );
    signal state : tstate := IDLE;
+
+   -- A write that is unanswered after RETRY_AFTER clk1x cycles is sent again, unless the memory mux still holds
+   -- it or its answer is on the way (rdram_pending): then it is only slow.
+   signal write_waiting : std_logic;
+   signal retry_wait    : integer range 0 to RETRY_AFTER := 0;
+   signal retries       : unsigned(15 downto 0) := (others => '0');
    
    signal count               : integer range 0 to 2097152 := 0;
    signal maxcount            : integer range 0 to 2097152;
@@ -161,7 +173,16 @@ architecture arch of savestates is
 
    signal softreset_wait      : unsigned(25 downto 0) := (others => '0');
 
-begin 
+begin
+
+   debug_state   <= std_logic_vector(to_unsigned(tstate'pos(state), 5));
+   debug_retries <= std_logic_vector(retries);
+
+   -- the sequencer has no memory request out and sends none: it is done, or waits in RESETTING for the reset to end
+   memory_idle   <= '1' when (state = IDLE or state = RESETTING) else '0';
+
+   write_waiting <= '1' when (state = LOADMEMORY_WRITE_RDRAM or state = INITRAMSIZE1 or state = INITRAMSIZE2) else '0';
+
 
    saving_savestate <= '0';
 
@@ -193,15 +214,15 @@ begin
          rdram_request    <= '0';
          cpu_PRENMI_1x    <= '0';
          PIF_Softreset    <= '0';
-         
+
          reset_out_1x <= reset_intern;
-         
+
          if (loading_ss = '1') then
             loading_savestate <= not resetMode;
          elsif (reset_in = '0') then
             loading_savestate <= '0';
          end if;
-         
+
          SS_wren <= (others => '0');
          SS_rden <= (others => '0');
 
@@ -223,15 +244,15 @@ begin
          --   --when 16 => SS_DataRead <= ram_data;
          --   when others => SS_DataRead <= (others => '0');
          --end case;
-         
+
          if (romcopy_start = '1') then
             romcopy_latched <= '1';
          end if;
-         
+
          softreset_wait <= softreset_wait + 1;
-         
+
          case state is
-         
+
             when IDLE =>
                savestate_pause   <= '0';
                unstallwait       <= 1023;
@@ -647,9 +668,23 @@ begin
                end if;   
             
             when others => null;
-         
+
          end case;
-         
+
+         -- The wait for the answer to a write starts in the clock after a request went out, the first one or a
+         -- repeated one. The write is sent again only when the mux neither holds the request nor has its answer on
+         -- the way: a request that is merely slow would otherwise be answered twice.
+         if (rdram_request = '1') then
+            retry_wait <= 0;
+         elsif (write_waiting = '1' and rdram_done = '0') then
+            if (retry_wait < RETRY_AFTER) then
+               retry_wait <= retry_wait + 1;
+            elsif (rdram_pending = '0') then
+               retries       <= retries + 1;
+               rdram_request <= '1';
+            end if;
+         end if;
+
          reset_in_1  <= reset_in;
          softreset_1 <= softreset;
          if (reset_in = '1' and reset_in_1 = '0') then
@@ -657,7 +692,7 @@ begin
                state    <= IDLE;
             end if;
          end if;
-         
+
       end if;
    end process;
    

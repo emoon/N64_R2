@@ -3,8 +3,8 @@
 //
 // What is checked:
 //   - each chip is reset and gets MR0, MR4 and MR8 before its first command
-//   - writes with byte strobes and reads of 1 to 512 beats, at both ends of a row, in the first
-//     and the last row, with commands waiting so that one starts right behind the other
+//   - writes with byte strobes and reads of 1 to 256 beats, at both ends of a 1 KiB page, in the first
+//     and the last page, with commands waiting so that one starts right behind the other
 //   - read beats come in order and only as many as were asked for
 //   - the chips never see a protocol violation (the model counts them)
 //   - at the end the chip memories hold exactly what the test wrote: every beat written has its
@@ -37,8 +37,8 @@
 #endif
 
 static const unsigned kChips = 4;
-static const unsigned kRowBeats = 512;
-static const unsigned kRows = 16384;
+static const unsigned kPageBeats = 256;
+static const unsigned kPages = 32768;
 
 struct Beat {
     uint32_t data;
@@ -54,7 +54,7 @@ struct Port {
     std::deque<Beat> write_queue;
     std::deque<uint32_t> expected;
     std::map<unsigned, uint32_t> shadow;  // beat -> value; a beat never written is 0
-    unsigned commands = 0, full_rows = 0, back_to_back = 0, waited = 0;
+    unsigned commands = 0, full_pages = 0, back_to_back = 0, waited = 0;
 
     bool busy() const { return valid || !expected.empty() || !write_queue.empty(); }
 };
@@ -109,7 +109,7 @@ struct Bench {
     void taken(unsigned c) {
         Port& p = ports[c];
         p.commands++;
-        p.full_rows += p.beats == kRowBeats;
+        p.full_pages += p.beats == kPageBeats;
         p.back_to_back += p.waited >= 3;  // it waited for the one before, so it starts right behind it
         for (unsigned i = 0; i < p.beats; i++) {
             if (!p.we) {
@@ -135,8 +135,8 @@ struct Bench {
         dut.i_cmd_valid = (dut.i_cmd_valid & ~(1u << c)) | (unsigned(p.valid) << c);
         dut.i_cmd_we = (dut.i_cmd_we & ~(1u << c)) | (unsigned(p.we) << c);
         dut.i_cmd_beats = (dut.i_cmd_beats & ~(uint64_t(0x3ff) << (10 * c))) | (uint64_t(p.beats) << (10 * c));
-        for (unsigned bit = 0; bit < 23; bit++) {
-            const unsigned at = 23 * c + bit;
+        for (unsigned bit = 0; bit < 24; bit++) {
+            const unsigned at = 24 * c + bit;
             const uint32_t one = 1u << (at % 32);
             dut.i_cmd_addr[at / 32] = (dut.i_cmd_addr[at / 32] & ~one) | (((p.addr >> bit) & 1) ? one : 0);
         }
@@ -187,17 +187,17 @@ struct Bench {
         TB_CHECK(dut.o_init_done == 0xf, "init did not finish (%x)", dut.o_init_done);
     }
 
-    // A random burst: rows at both ends of the chip and a few between, lengths from one beat to
-    // the whole row, often touching a row end.
+    // A random burst: pages at both ends of the chip and a few between, lengths from one beat to
+    // the whole page, often touching a page end.
     void offer(unsigned c) {
         Port& p = ports[c];
-        static const unsigned rows[] = {0, 1, kRows - 1, 4097, 9000};
-        static const unsigned lengths[] = {1, 1, 2, 2, 3, 8, 17, 64, 200, kRowBeats};
+        static const unsigned pages[] = {0, 1, kPages - 1, 4097, 9000, kPages, 2 * kPages - 1};
+        static const unsigned lengths[] = {1, 1, 2, 2, 3, 8, 17, 64, 200, kPageBeats};
         p.beats = lengths[rng.bits(16) % std::size(lengths)];
-        unsigned first = rng.bits(16) % (kRowBeats - p.beats + 1);
+        unsigned first = rng.bits(16) % (kPageBeats - p.beats + 1);
         if (rng.chance(30)) first = 0;
-        if (rng.chance(30)) first = kRowBeats - p.beats;
-        p.addr = rows[rng.bits(16) % std::size(rows)] * kRowBeats + first;
+        if (rng.chance(30)) first = kPageBeats - p.beats;
+        p.addr = pages[rng.bits(16) % std::size(pages)] * kPageBeats + first;
         p.we = rng.chance(50);
         p.offered.clear();
         for (unsigned i = 0; p.we && i < p.beats; i++)
@@ -332,7 +332,7 @@ static void check_chips(const Bench& bench) {
     for (unsigned c = 0; c < kChips; c++) {
         const HramPsramChip& chip = bench.chips[c];
         const Port& p = bench.ports[c];
-        TB_CHECK(chip.total_errors() == 0, "chip %u saw %u protocol violations (tcph %u, tcem %u, row %u, x16 %u, cmd %u, reset %u)",
+        TB_CHECK(chip.total_errors() == 0, "chip %u saw %u protocol violations (tcph %u, tcem %u, page %u, x16 %u, cmd %u, reset %u)",
                  c, chip.total_errors(), chip.err_tcph, chip.err_tcem, chip.err_row_overflow, chip.err_not_x16,
                  chip.err_bad_cmd, chip.err_not_reset);
         for (const auto& [beat, value] : p.shadow) {
@@ -340,8 +340,8 @@ static void check_chips(const Bench& bench) {
             TB_CHECK(stored == value, "chip %u beat %u holds %08x, expected %08x", c, beat, stored, value);
         }
         bench.chips.check_no_stray_bytes(c, [&p](uint32_t at) { return p.shadow.count(at / 4) != 0; });
-        TB_CHECK(p.commands > 100 && p.full_rows > 3 && p.back_to_back > 20,
-                 "chip %u: the run is too thin (%u commands, %u full rows, %u back to back)", c, p.commands, p.full_rows,
+        TB_CHECK(p.commands > 100 && p.full_pages > 3 && p.back_to_back > 20,
+                 "chip %u: the run is too thin (%u commands, %u full pages, %u back to back)", c, p.commands, p.full_pages,
                  p.back_to_back);
     }
 }

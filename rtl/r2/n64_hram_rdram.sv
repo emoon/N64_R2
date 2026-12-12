@@ -6,7 +6,7 @@
 // a write followed by a read of the same word reads the new value.
 //   - Write: one word with byte enables (i_ddr3_burstcnt is not looked at).
 //   - Read: i_ddr3_burstcnt words (1..255), one o_ddr3_dout_ready per word. A read that leaves
-//     its 2 KiB row is continued with a second chip command.
+//     its 1 KiB page (where the chip wraps a burst) is continued with further chip commands.
 // Word w is beats 2w (bits 31:0) and 2w + 1 of the chip. Address bits above the chip's 32 MiB
 // are not looked at.
 //
@@ -29,6 +29,7 @@ module n64_hram_rdram (
     input  logic        i_clk,
     input  logic        i_rst,
     output logic        o_rsp_overflow,
+    output logic [4:0]  o_dbg,             // bring-up aid: [1:0] state, [2] command fifo empty, [3] waiting for write data, [4] command fifo overflowed
 
     output logic        o_cmd_valid,
     input  logic        i_cmd_ready,
@@ -53,16 +54,16 @@ module n64_hram_rdram (
     // Memory clock side
     // ------------------------------------------------------------------
     cmd_t cmd_in, cmd_out;
-    logic cmd_empty, cmd_pop;
+    logic cmd_empty, cmd_pop, cmd_overflow;
     assign cmd_in = '{we: i_ddr3_we, addr: i_ddr3_addr, words: i_ddr3_burstcnt, data: i_ddr3_din, be: i_ddr3_be};
 
     n64_cdc_fifo #(.WIDTH($bits(cmd_t)), .ABITS(4)) u_cmd (
         .i_wclk     (i_clk_mem),
         .i_wrst     (i_rst_mem),
-        .i_wen      (i_ddr3_we | i_ddr3_rd),
+        .i_wen      ((i_ddr3_we | i_ddr3_rd) & ~o_ddr3_busy),  // a command held while busy is not one more command
         .i_wdata    (cmd_in),
         .o_wfull    (o_ddr3_busy),
-        .o_overflow (),
+        .o_overflow (cmd_overflow),
         .i_rclk     (i_clk),
         .i_rrst     (i_rst),
         .i_ren      (cmd_pop),
@@ -114,12 +115,13 @@ module n64_hram_rdram (
     logic [8:0]  beats_left;   // of a read, at most 510
     logic        second_half;
 
-    // What the next chip command covers: both beats of a write, or as much of a read as its row holds.
-    wire [9:0] row_room = 10'd512 - 10'(beat_addr[8:0]);
-    wire       fits_row = 10'(beats_left) <= row_room;
-    wire [9:0] chunk    = cur_we ? 10'd2 : (fits_row ? 10'(beats_left) : row_room);
+    // What the next chip command covers: both beats of a write, or as much of a read as its 1 KiB page holds.
+    wire [9:0] page_room = 10'd256 - 10'(beat_addr[7:0]);
+    wire       fits_page = 10'(beats_left) <= page_room;
+    wire [9:0] chunk    = cur_we ? 10'd2 : (fits_page ? 10'(beats_left) : page_room);
 
     assign cmd_pop     = (st == S_IDLE) && !cmd_empty;
+    assign o_dbg       = {cmd_overflow, st == S_WDATA, cmd_empty, st};
     assign o_cmd_valid = (st == S_CMD);
     assign o_cmd_we    = cur_we;
     assign o_cmd_addr  = beat_addr;
@@ -154,7 +156,7 @@ module n64_hram_rdram (
                         beat_addr  <= beat_addr + 23'(chunk);
                         beats_left <= beats_left - chunk[8:0];
                         if (cur_we) st <= S_WDATA;
-                        else if (fits_row) st <= S_IDLE;
+                        else if (fits_page) st <= S_IDLE;
                     end
                 end
                 S_WDATA: begin

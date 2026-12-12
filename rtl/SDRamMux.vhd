@@ -16,6 +16,9 @@ package pSDRAM is
    constant SDRAMMUX_RDP  : integer := 3;
    constant SDRAMMUX_VI   : integer := 4;
    
+   -- clk1x cycles a write of the reset sequence waits for its answer before it is sent again
+   constant RETRY_AFTER   : integer := 4095;
+   
    type tSDRAMSingle     is array(0 to SDRAMMUXCOUNT - 1) of std_logic;
    type tSDRAMReqAddr    is array(0 to SDRAMMUXCOUNT - 1) of unsigned(26 downto 0);
    type tSDRAMBurstcount is array(0 to SDRAMMUXCOUNT - 1) of unsigned(7 downto 0);
@@ -54,6 +57,7 @@ entity SDRamMux is
       error                : out std_logic;
       
       isIdle               : out std_logic;
+      debug                : out std_logic_vector(15 downto 0);
       
       sdram_ena            : out std_logic;
       sdram_rnw            : out std_logic;
@@ -104,6 +108,11 @@ architecture arch of SDRamMux is
       ROMCOPY
    );
    signal state            : tstate := IDLE;
+
+   -- The writes of the reset sweep all say the same on a second try: one that is unanswered after RETRY_AFTER
+   -- clk1x cycles is sent again.
+   signal retry_wait       : integer range 0 to RETRY_AFTER := 0;
+   signal retries          : unsigned(12 downto 0) := (others => '0');
       
    signal timeoutCount     : unsigned(12 downto 0);
       
@@ -134,6 +143,7 @@ architecture arch of SDRamMux is
 begin 
 
    isIdle <= '1' when (state = IDLE) else '0';
+   debug  <= std_logic_vector(to_unsigned(tstate'pos(state), 3)) & std_logic_vector(retries);
 
    sdramMux_dataRead <= sdram_dataRead;
 
@@ -281,6 +291,7 @@ begin
                sdram_dataWrite   <= (others => '1');
                sdram_be          <= x"F";   
                resetAddr9        <= resetAddr9 + 1;
+               retry_wait        <= 0;
                
             when WAITWRITERESET =>
                if (sdram_done = '1') then
@@ -289,6 +300,12 @@ begin
                      state            <= IDLE;
                      ss_reset_latched <= '0';
                   end if;
+               elsif (retry_wait = RETRY_AFTER) then
+                  retry_wait <= 0;
+                  retries    <= retries + 1;
+                  sdram_ena  <= '1';
+               else
+                  retry_wait <= retry_wait + 1;
                end if;
                
             when ROMCOPY =>

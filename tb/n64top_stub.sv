@@ -5,7 +5,7 @@
 // verilator lint_off UNUSEDPARAM
 // verilator lint_off UNDRIVEN
 module n64top #(
-    parameter bit use2Xclock = 1'b0
+    parameter bit use2Xclock = 1'b1  // the default of the VHDL entity
 ) (
     input  logic        clk1x,
     input  logic        clk93,
@@ -98,6 +98,12 @@ module n64top #(
     input  logic [2:0]  MOUSETYPE,
     input  logic        PADDPADSWAP,
     output logic [3:0]  rumble,
+    output logic [31:0] debug_pc,
+    output logic [5:0]  debug_ss,
+    output logic [31:0] debug_ss_cnt,
+    output logic [15:0] debug_mux,
+    output logic [15:0] debug_sdr,
+    output logic        memory_quiet,
     input  logic [3:0]  pad_A,
     input  logic [3:0]  pad_B,
     input  logic [3:0]  pad_Z,

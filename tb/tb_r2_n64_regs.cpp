@@ -6,7 +6,7 @@
 //   - a write changes its whole register in one core clock cycle, and nothing else
 //   - a PIF_DATA write gives exactly one write pulse, with the address before it was incremented
 //   - a write sent while another is in flight is dropped, changes nothing and sets STATUS[2]
-//   - STATUS shows the PLL lock and rumble inputs
+//   - STATUS shows the PLL lock, memory quiet and rumble inputs, and the lock of each PLL also during reset
 //   - a reset while a write is on its way delivers nothing afterwards, and later writes arrive once
 #include "Vregs.h"
 #include "r2_n64_regmap.h"
@@ -26,16 +26,32 @@ struct State {
     uint32_t sys = reg::SYS_RESET;
     std::array<uint32_t, 4> pad{};
     unsigned pif_next = 0;
+    uint32_t trace_ctl = 0;
+    uint32_t rom_size = 0;
 
     // pif_next is not an output: it is checked through the address of the next PIF write pulse.
     bool operator==(const State& other) const {
-        return ctrl == other.ctrl && sys == other.sys && pad == other.pad;
+        return ctrl == other.ctrl && sys == other.sys && pad == other.pad && trace_ctl == other.trace_ctl && rom_size == other.rom_size;
+    }
+
+    // The registers that keep the low bits of what is written.
+    void store_plain(const Write& w) {
+        struct Plain {
+            unsigned addr;
+            uint32_t State::*field;
+            uint32_t mask;
+        };
+        static const Plain kPlain[] = {{reg::CTRL, &State::ctrl, reg::CTRL_MASK},
+                                       {reg::SYS, &State::sys, reg::SYS_MASK},
+                                       {reg::TRACE_CTL, &State::trace_ctl, reg::TRACE_CTL_MASK},
+                                       {reg::ROM_SIZE, &State::rom_size, reg::ROM_SIZE_MASK}};
+        for (const Plain& plain : kPlain)
+            if (w.addr == plain.addr) this->*plain.field = w.data & plain.mask;
     }
 
     State after(const Write& w) const {
         State s = *this;
-        if (w.addr == reg::CTRL) s.ctrl = w.data & reg::CTRL_MASK;
-        if (w.addr == reg::SYS) s.sys = w.data & reg::SYS_MASK;
+        s.store_plain(w);
         const bool pad = w.addr >= reg::PAD0 && w.addr < reg::PAD0 + 16 && w.addr % 4 == 0;
         if (pad) s.pad[(w.addr - reg::PAD0) / 4] = w.data;
         if (w.addr == reg::PIF_ADDR) s.pif_next = w.data & 0x7ff;
@@ -49,6 +65,8 @@ static State outputs(const Vregs& dut) {
     s.ctrl = dut.o_ctrl;
     s.sys = dut.o_sys;
     for (unsigned i = 0; i < 4; i++) s.pad[i] = dut.o_pad[i];
+    s.trace_ctl = dut.o_trace_ctl;
+    s.rom_size = dut.o_rom_size;
     return s;
 }
 
@@ -61,6 +79,7 @@ struct Bench {
     bool overlap = false;    // phase 2: also send while a write is in flight
     bool quiet = false;      // send nothing
     unsigned tick = 0, host_edges = 0, rumble_age = 0;
+    uint32_t pc_seed = 1;
     unsigned delivered = 0, pif_pulses = 0, dropped = 0, whole_register_changes = 0;
 
     // Advances one tick and reports which clocks rose.
@@ -77,25 +96,31 @@ struct Bench {
         return edges;
     }
 
+    // Leaves the address as it was: a write sent on the last host edge is still waiting for its clock.
     uint32_t read(unsigned addr) {
+        const auto pending = dut.i_addr;
         dut.i_addr = addr;
         dut.eval();
-        return dut.o_rdata;
+        const uint32_t value = dut.o_rdata;
+        dut.i_addr = pending;
+        dut.eval();
+        return value;
     }
 
     void reset() {
         dut.i_rst_host = dut.i_rst = 1;
         for (unsigned i = 0; i < 40; i++) step();
-        dut.i_rst_host = dut.i_rst = 0;
         model = State{};
         in_flight.reset();
+        check_status_in_reset();
+        dut.i_rst_host = dut.i_rst = 0;
         rumble_age = 0;
     }
 
     Write random_write() {
         static const unsigned addrs[] = {reg::CTRL,     reg::SYS,       reg::PAD0,     reg::PAD0 + 4, reg::PAD0 + 8,
-                                         reg::PAD0 + 12, reg::PIF_ADDR, reg::PIF_DATA, reg::PIF_DATA, 0x28,
-                                         reg::ID,        reg::STATUS,   0x30,          0x90,          0xfc,
+                                         reg::PAD0 + 12, reg::PIF_ADDR, reg::PIF_DATA, reg::PIF_DATA, reg::TRACE_CTL,
+                                         reg::ID,        reg::STATUS,   0x30,          reg::ROM_SIZE, 0xfc,
                                          reg::PAD0 + 1,  reg::PAD0 + 3};
         return {addrs[rng.gen() % std::size(addrs)], uint32_t(rng.bits(32))};
     }
@@ -143,15 +168,44 @@ struct Bench {
         in_flight.reset();
     }
 
+    // In reset STATUS shows the lock of each PLL and nothing else.
+    void check_status_in_reset() {
+        const bool was_quiet = quiet;
+        quiet = true;    // nothing is sent
+        rumble_age = 0;  // and the status inputs stay as set here
+        dut.i_mem_quiet = 1;
+        for (uint32_t plls = 0; plls <= reg::PLLS_ALL; plls++) {
+            dut.i_pll_locked = plls;
+            for (unsigned i = 0; i < 6 * TB_HOST_HALF; i++) step();
+            TB_CHECK(read(reg::STATUS) == plls << reg::STATUS_PLLS_SHIFT, "STATUS in reset is %08x with PLL locks %x", read(reg::STATUS), plls);
+        }
+        quiet = was_quiet;
+    }
+
     void drive_status_inputs() {
         if (++rumble_age < 64) return;
         const uint32_t status = read(reg::STATUS);
         TB_CHECK(((status >> reg::STATUS_RUMBLE_SHIFT) & 0xf) == dut.i_rumble, "tick %u: STATUS rumble %x, expected %x", tick,
                  status >> reg::STATUS_RUMBLE_SHIFT, dut.i_rumble);
-        TB_CHECK((status & reg::STATUS_LOCKED) == dut.i_pll_locked, "tick %u: STATUS lock bit wrong", tick);
-        TB_CHECK(status >> 8 == 0, "tick %u: STATUS has upper bits set (%08x)", tick, status);
+        TB_CHECK(((status >> reg::STATUS_PLLS_SHIFT) & reg::PLLS_ALL) == dut.i_pll_locked, "tick %u: STATUS PLL bits %x, expected %x", tick,
+                 status >> reg::STATUS_PLLS_SHIFT, dut.i_pll_locked);
+        TB_CHECK((status & reg::STATUS_LOCKED) == (dut.i_pll_locked == reg::PLLS_ALL), "tick %u: STATUS lock bit wrong (%08x)", tick, status);
+        TB_CHECK(bool(status & reg::STATUS_MEM_QUIET) == bool(dut.i_mem_quiet), "tick %u: STATUS memory quiet bit wrong (%08x)", tick, status);
+        TB_CHECK(status >> reg::STATUS_END == 0, "tick %u: STATUS has upper bits set (%08x)", tick, status);
+        TB_CHECK(read(reg::DBG_PC) == dut.i_dbg_pc && read(reg::DBG_SS) == dut.i_dbg_ss && read(reg::DBG_TRACE) == dut.i_dbg_trace &&
+                     read(reg::DBG_MEM) == dut.i_dbg_mem && read(reg::DBG_REQ) == dut.i_dbg_req && read(reg::DBG_MUX) == dut.i_dbg_mux,
+                 "tick %u: DBG registers %08x %08x %08x %08x %08x %08x", tick, read(reg::DBG_PC), read(reg::DBG_SS), read(reg::DBG_TRACE),
+                 read(reg::DBG_MEM), read(reg::DBG_REQ), read(reg::DBG_MUX));
         dut.i_rumble = rng.bits(4);
-        dut.i_pll_locked = rng.bits(1);
+        pc_seed = pc_seed * 1664525u + 1013904223u;  // not from rng: the stimulus of the other checks stays as it was
+        dut.i_dbg_pc = pc_seed;
+        dut.i_dbg_ss = ~pc_seed;
+        dut.i_dbg_trace = pc_seed >> 3;
+        dut.i_dbg_mem = pc_seed << 5;
+        dut.i_dbg_req = pc_seed ^ 0x5a5a5a5a;
+        dut.i_dbg_mux = pc_seed + 7;
+        dut.i_mem_quiet = (pc_seed >> 16) & 1;
+        dut.i_pll_locked = rng.chance(50) ? reg::PLLS_ALL : rng.bits(3);
         rumble_age = 0;
     }
 
@@ -209,7 +263,7 @@ int main() {
     bench.reset();
     TB_CHECK(bench.read(reg::ID) == reg::ID_VALUE, "ID reads %08x", bench.read(reg::ID));
     for (unsigned addr = reg::CTRL; addr < 0x100; addr += 4)
-        TB_CHECK(bench.read(addr) == 0, "offset %02x reads %08x, only ID and STATUS read back", addr, bench.read(addr));
+        TB_CHECK((addr >= reg::DBG_PC && addr <= reg::DBG_MUX) || bench.read(addr) == 0, "offset %02x reads %08x, only ID, STATUS and the DBG registers read back", addr, bench.read(addr));
     TB_CHECK(outputs(bench.dut) == State{}, "reset values are wrong");
 
     bench.run(200000);
@@ -223,7 +277,6 @@ int main() {
     bench.overlap = false;
     bench.run(2000);
     TB_CHECK(bench.read(reg::STATUS) & reg::STATUS_DROPPED, "the dropped flag cleared without a reset");
-    TB_CHECK(!(bench.read(reg::STATUS) & 8), "STATUS bit 3 is set");
 
     TB_CHECK(bench.delivered > 20000, "only %u writes were delivered", bench.delivered);
     TB_CHECK(bench.pif_pulses > 2000, "only %u PIF writes were seen", bench.pif_pulses);

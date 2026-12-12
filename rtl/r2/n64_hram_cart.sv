@@ -1,12 +1,12 @@
-// The cartridge side memories in HyperRAM chips 1 to 3: the memory port that SDRamMux.vhd drives
+// The cartridge side memories in HyperRAM chips 2 and 3: the memory port that SDRamMux.vhd drives
 // (the MiSTer SDRAM interface, 32 bit words at byte addresses, on the core clock) in front of
-// three n64_hram_chip.
+// two n64_hram_chip. Chip 1 of board 3 is bad and is not used.
 //
-//   byte address        what the core keeps there          chip
-//   0 .. 16 MiB         9th bits of RDRAM, saves, paks,    1
+//   byte address        what the core keeps there          chip, byte in the chip
+//   0 .. 16 MiB         9th bits of RDRAM, saves, paks,    2, 32 .. 48 MiB
 //                       Game Boy ROM
-//   16 .. 48 MiB        cartridge ROM, first 32 MiB        2
-//   48 .. 80 MiB        cartridge ROM, second 32 MiB       3
+//   16 .. 48 MiB        cartridge ROM, first 32 MiB        2, 0 .. 32 MiB
+//   48 .. 80 MiB        cartridge ROM, second 32 MiB       3, 0 .. 32 MiB
 //
 // Handshake, as sdram.sv gave it: a request is one clock of i_sdram_ena. A write answers with
 // o_sdram_done. A read answers with o_sdram_reqprocessed once it is on its way and with
@@ -31,16 +31,16 @@ module n64_hram_cart (
     input  logic             i_clk,
     input  logic             i_rst,
 
-    // chips 1 to 3 are elements 0 to 2
-    output logic [2:0]       o_cmd_valid,
-    input  logic [2:0]       i_cmd_ready,
+    // chips 2 and 3 are elements 0 and 1
+    output logic [1:0]       o_cmd_valid,
+    input  logic [1:0]       i_cmd_ready,
     output logic             o_cmd_we,
-    output logic [22:0]      o_cmd_addr,
-    input  logic [2:0]       i_wnext,
+    output logic [23:0]      o_cmd_addr,
+    input  logic [1:0]       i_wnext,
     output logic [31:0]      o_wdata,
     output logic [3:0]       o_wstrb,
-    input  logic [2:0]       i_rvalid,
-    input  logic [2:0][31:0] i_rdata
+    input  logic [1:0]       i_rvalid,
+    input  logic [1:0][31:0] i_rdata
 );
     typedef struct packed {
         logic        rnw;
@@ -138,15 +138,15 @@ module n64_hram_cart (
     state_t      st;
     req_t        cur;
     logic        second;       // second access of a split word; means nothing for an aligned one
-    logic [1:0]  port;         // element of the chip ports in use: 0 to 2 for chips 1 to 3
+    logic        port;         // element of the chip ports in use: 0 or 1 for chips 2 and 3
     logic [31:0] got;
 
     wire        split     = cur.addr[0];
     wire [25:0] half_at   = cur.addr + 26'(second);        // the 16 bit word this access starts at
     wire        below_16m = half_at[25:23] == 3'd0;
     wire [25:0] rom_at    = half_at - 26'h80_0000;         // 16 bit words into the cartridge ROM
-    wire [1:0]  port_d    = below_16m ? 2'd0 : (rom_at[24] ? 2'd2 : 2'd1);
-    wire [22:0] beat_d    = below_16m ? {1'b0, half_at[22:1]} : rom_at[23:1];
+    wire        port_d    = !below_16m && rom_at[24];
+    wire [23:0] beat_d    = below_16m ? {2'b10, half_at[22:1]} : {1'b0, rom_at[23:1]};
 
     // An access of a split word carries one half: the first the upper half of its beat, the
     // second the lower half.
@@ -171,7 +171,7 @@ module n64_hram_cart (
     assign rsp_in   = got;
 
     always_comb begin
-        o_cmd_valid       = 3'b000;
+        o_cmd_valid       = 2'b00;
         o_cmd_valid[port] = (st == S_CMD);
     end
 
@@ -180,7 +180,7 @@ module n64_hram_cart (
             st         <= S_IDLE;
             cur        <= '0;
             second     <= 1'b0;
-            port       <= '0;
+            port       <= 1'b0;
             got        <= '0;
             o_cmd_addr <= '0;
             o_wdata    <= '0;
