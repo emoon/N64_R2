@@ -1,146 +1,147 @@
-# Nintendo 64 core for the Replay 2
+# N64 for Replay 2
 
-A port of the [MiSTer Nintendo 64 core](https://github.com/MiSTer-devel/N64_MiSTer) to the Replay 2 (R2) board
-(Altera Agilex 5). The MiSTer framework, its project files and its release binaries are removed; the core itself
-(`rtl/*.vhd`) stays close to upstream so that upstream changes can still be merged.
+A port of the [MiSTer Nintendo 64 core](https://github.com/MiSTer-devel/N64_MiSTer) to the Replay 2 (Altera Agilex 5).
+
+The MiSTer framework, project files, and release binaries have been stripped out, while the core itself (`rtl/*.vhd`) is kept close to upstream so future fixes can still be merged.
 
 ## Status
 
-The core builds inside the R2 platform and is driven from the HPS through a register window. On one board it
-boots a homebrew demo to a moving picture, seen through the video capture; nothing else has been run:
+Early bring-up. The core builds inside the R2 platform and boots a homebrew demo to a moving 640x240 picture on hardware. Nothing beyond that has been tested yet.
 
-  * RDRAM and the cartridge side memories are in the board's HyperRAM chips (chip 1 of the test board is bad and is
-    not used). The chips wrap a burst at 1 KiB, so longer reads are split there.
-  * `n64_host load <rom>` puts a cartridge image into chips 2 and 3 and sets SYS and ROM_SIZE, `pif` writes a PIF ROM
-    image (the core's own is a stub; a real one is needed and is not part of this repository) and `run` releases the core.
-  * `vstatus`, `shot <file.ppm> [hdec] [vdec]` and `live <0|1>` drive the platform's video capture stage. `shot` gives
-    the picture; `live` has shown a 640x240 picture on the board's display.
-  * Controllers and audio are untried.
-  * Saves, 64DD, the real time clock, mouse, keyboard and SNAC are tied off.
-  * Only the NTSC video clock is generated.
+**Working**
+- RDRAM and cartridge memory mapped onto the board's HyperRAM chips
+- Loading PIF and cartridge ROMs from Linux on the HPS via `n64_host`
+- Video output through the platform's capture stage (live display and PPM screenshots)
 
-## Memory
-
-The core keeps its two memory ports and both multiplexers from MiSTer (`DDR3Mux.vhd`, `SDRamMux.vhd`).
-`rtl/r2/n64_hram_mem.sv` sits behind them:
-
-| HyperRAM chip | Holds | Core side |
-|---|---|---|
-| 0 | RDRAM | `n64_hram_rdram.sv`, memory clock (125 MHz) |
-| 1 | not used by the core (this chip is bad on the test board) | |
-| 2 | upper 32 MiB: 9th bits of RDRAM, saves, controller paks, Game Boy ROM (the first 16 MiB of the cartridge port); lower 32 MiB: the first part of the cartridge ROM | `n64_hram_cart.sv`, core clock (62.5 MHz) |
-| 3 | rest of the cartridge ROM | the same |
-
-Each chip is driven on its own by `n64_hram_chip.sv` at 200 MHz. Its command and data timing, the pad
-registers and the read capture come from the HyperRAM controller of the r2-playstation2 project, which runs
-on the R2. The PLL, the capture clock and the pad cells are the platform's (`R2_hram_phy.sv` in
-replay_common).
-
-Read capture needs calibration on the board: the phase of the capture clock and the capture delay are set
-through the HyperRAM registers below.
-
-## Layout
-
-  * `rtl/` - the core. `n64top.vhd` is its top level. The block RAMs are inferred SystemVerilog
-    (`ram_sdp.sv`, `ram_tdp.sv`, `ram_tdp_mixed.sv`, `dcache_data.sv`).
-  * `rtl/r2/` - the R2 wrapper. `R2_N64_Block.sv` is what the platform instantiates, `r2_n64_pkg.sv` and
-    `n64_hram_regs_pkg.sv` hold the register map, `n64_hram_*.sv` is the memory, `n64_r2.tcl` is the Quartus
-    source list and `n64_r2.sdc` the wrapper's timing exceptions.
-  * `tb/` - Verilator tests for the SystemVerilog parts. The VHDL core is not simulated here. The HyperRAM
-    tests run against a model of the chips (`hram_psram_model.h`).
+**Not working / not tried yet**
+- Controllers and audio (untried)
+- Saves, 64DD, RTC, mouse, keyboard, and SNAC (tied off)
+- PAL / MPAL video clocks (only NTSC is generated)
 
 ## Building
 
-The pins, PLLs, HPS and video output belong to the R2 platform in
-[replay_common](https://github.com/FPGAArcade/replay_common): `targets/R2/top/R2_top.sv` instantiates
-`R2_N64_Block` when `R2_N64` is defined, and `cores/n64` there is the build entry. Both are on the branch
-`r2-n64` there, not on its main branch. The build entry expects this repository in `N64_R2_ROOT`, or as a
-directory named `N64_R2` beside the one that holds `replay_common`:
+### FPGA bitstream
 
-    cd replay_common/cores/n64
-    R2_HPS_FIRST=1 N64_R2_ROOT=/path/to/N64_R2 python3 rmake.py qrt --target=R2P --soc_tcl=R2_nopcie_soc_create.tcl
+The pins, PLLs, HPS bridge, and video output live in [replay_common](https://github.com/FPGAArcade/replay_common) on the `r2-n64` branch (`cores/n64` is the build entry and `targets/R2/top/R2_top.sv` instantiates `R2_N64_Block` when `R2_N64` is defined).
 
-The build has to be HPS first. The core's PLLs take their reference from the HPS (`h2f_user0_clk`), and on the
-board they never locked in an FPGA-first image, where that clock starts after the fabric is configured.
+Requires **Quartus Prime Pro 26.1**. Point `N64_R2_ROOT` at this repo (or place it next to `replay_common` as `N64_R2`):
 
-The build needs Quartus Prime Pro 26.1.
+```bash
+cd replay_common/cores/n64
+R2_HPS_FIRST=1 N64_R2_ROOT=/path/to/N64_R2 python3 rmake.py qrt --target=R2P --soc_tcl=R2_nopcie_soc_create.tcl
+```
+
+> **Note:** `R2_HPS_FIRST=1` is required. The core's PLLs take their reference clock (`h2f_user0_clk`) from the HPS, and they do not lock in an FPGA-first image where that clock starts after configuration.
+
+### Host tool (`n64_host`)
+
+`tools/r2_host/n64_host.c` is a bring-up CLI that runs on the HPS Linux side to calibrate HyperRAM, load ROMs, control reset, inspect debug registers, and capture video. Build a static AArch64 binary with:
+
+```bash
+./tools/r2_host/build.sh
+```
+
+## Running on the board
+
+Copy `n64_host` to the R2 and run it as root (it accesses the register window through `/dev/mem`). A typical boot sequence looks like:
+
+```bash
+n64_host status              # check PLL locks and core state
+n64_host pif pif_ntsc.bin 0  # load PIF ROM (0 = NTSC, 1 = PAL, 2 = MPAL)
+n64_host load demo.z64       # load cartridge ROM into HyperRAM and set SYS / ROM_SIZE
+n64_host run                 # release core reset
+n64_host live 1              # show live video on the R2 display
+n64_host shot frame.ppm      # grab a frame to a PPM file
+```
+
+Real PIF ROMs are not included in this repository. The core's built-in PIF is only a stub; you need a real image (or a minimal one generated with `tools/r2_host/mkpif.py`).
+
+HyperRAM read capture also needs calibration on the board (`n64_host sweep`, `memsweep`, and `set <delay> <phase>`). For bring-up debugging, `n64_host dbg`, `pc`, and `trace` dump the CPU PC, trace buffer, and memory mux state.
 
 ## Tests
 
-    cmake -S . -B build/tb -G Ninja && cmake --build build/tb && ctest --test-dir build/tb
+Verilator unit tests cover the SystemVerilog wrapper, HyperRAM controller (against a chip model in `tb/hram_psram_model.h`), and the host tool's ROM/calibration helpers. The VHDL core itself is not simulated here.
 
-## Registers
+```bash
+cmake -S . -B build/tb -G Ninja && cmake --build build/tb && ctest --test-dir build/tb
+```
 
-The block's registers are at offset 0x1000 of the platform's lightweight HPS bridge window. The map is in
-`rtl/r2/r2_n64_pkg.sv` and the write protocol in the header of `rtl/r2/r2_n64_regs.sv`. CTRL, SYS, the pads,
-PIF_ADDR, PIF_DATA and ROM_SIZE are write only and read 0; ID, STATUS and the DBG registers read. Offsets 0x40
-to 0x5F are the HyperRAM set-up and calibration registers (`rtl/r2/n64_hram_regs.sv`, map in
-`rtl/r2/n64_hram_regs_pkg.sv`) and the host's memory port; the configuration registers there read back what
-was written. Offsets 0x300 to 0x3FF belong to the platform's video capture stage.
+## Repository layout
 
-STATUS (0x04): bit 0 all PLLs locked, bit 1 a write is in flight, bit 2 a write was dropped, bit 3 memory quiet (the
-core's reset sequencer has finished and SDRamMux is idle), bits 7:4 rumble, bits 10:8 the lock of the core, video and
-HyperRAM PLL (these three also read while the block is held in reset).
+- `rtl/` — Upstream VHDL N64 core (`n64top.vhd` is the core top level), plus inferred SystemVerilog block RAMs (`ram_sdp.sv`, `ram_tdp.sv`, `ram_tdp_mixed.sv`, `dcache_data.sv`).
+- `rtl/r2/` — Replay 2 wrapper: top-level `R2_N64_Block.sv`, register maps (`r2_n64_pkg.sv`, `n64_hram_regs_pkg.sv`), HyperRAM controller (`n64_hram_*.sv`), Quartus file list (`n64_r2.tcl`), and timing constraints (`n64_r2.sdc`).
+- `tools/r2_host/` — HPS bring-up CLI (`n64_host.c`), cross-build script (`build.sh`), and `mkpif.py`.
+- `tb/` — Verilator testbenches and models.
 
-ROM_SIZE (0x60): the bytes of the cartridge image in memory. The core answers reads past it as an empty bus does.
+## Memory layout
 
-DBG_PC to DBG_MUX (0x28 to 0x3C) are bring-up aids, read without a handshake, so a value that changes can show
-bits of two: the CPU's program counter, the state of the reset sequencer and of the RDRAM port, an entry of the
-PC trace (`rtl/r2/n64_pc_trace.sv`; a write to 0x2C, TRACE_CTL, selects the entry and the recording mode), what
-chip 0 is doing for the core, and the state and retry counts of the two memory multiplexers. `n64_host dbg`,
-`pc` and `trace` print them.
+The core keeps its original MiSTer memory ports and multiplexers (`DDR3Mux.vhd`, `SDRamMux.vhd`), backed by `rtl/r2/n64_hram_mem.sv` across the board's HyperRAM chips:
 
-MEM_ADDR, MEM_DATA and MEM_CTRL (0x54, 0x58, 0x5C; `rtl/r2/n64_hram_host.sv`) give the HPS single 32-bit beats of any of
-the four chips, for a memory test and for loading: MEM_ADDR holds the chip (bits 24:23) and the beat (bits 22:0) and
-steps by one after every access, a write to MEM_DATA stores a beat, a write to MEM_CTRL with bit 0 set reads one into
-MEM_DATA. MEM_CTRL reads bit 0 while the access runs. Use them only while CTRL holds the core in reset and STATUS
-shows the memory quiet.
+| Chip | Contents | Core interface |
+|---|---|---|
+| 0 | RDRAM | `n64_hram_rdram.sv` (125 MHz memory clock) |
+| 1 | Unused *(bad chip on the bring-up board)* | — |
+| 2 | Upper 32 MiB: RDRAM 9th bits, saves, controller paks, GB ROM (first 16 MiB of cart space)<br>Lower 32 MiB: first 32 MiB of cartridge ROM | `n64_hram_cart.sv` (62.5 MHz core clock) |
+| 3 | Remainder of cartridge ROM | `n64_hram_cart.sv` (62.5 MHz core clock) |
 
-`tools/r2_host/n64_host.c` reads and writes the registers from Linux on the HPS: status, mode registers of the four
-HyperRAM chips, a sweep of the read capture settings on mode register reads and on data bursts, a memory test, the
-debug registers, the loader and the video capture. `tools/r2_host/build.sh` builds it as a static AArch64 binary.
-It is a bring-up tool: only the choice of a capture setting (`capture_eye.h`) and the reading of a ROM image
-(`rom_format.h`) have tests, the rest was tried on the board. `tools/r2_host/mkpif.py` writes a minimal PIF ROM image.
+Each chip is driven independently at 200 MHz by `n64_hram_chip.sv` (using command/data timing and read capture adapted from `r2-playstation2`, with the platform PLL and pad cells from `R2_hram_phy.sv` in `replay_common`). Because the chips wrap bursts at 1 KiB, longer reads are split at 1 KiB boundaries.
 
-The three PIF ROM images go in through PIF_ADDR and PIF_DATA as big-endian words (the first byte of the file in
-bits 31:24): NTSC at word 0, PAL at word 512, MPAL at word 1024. They are not included with the core.
+## Register interface
 
-## Error Messages
+The core's control registers live at offset `0x1000` of the R2 lightweight HPS bridge window. The exact offsets and bit definitions are maintained in the RTL headers:
 
-If the core recognizes an internal problem, the error overlay displays a hexadecimal bit field. More than one error may be reported at the same time.
+- **Core control, status, PIF, debug (`0x00`–`0x3F`, `0x60`)** — `rtl/r2/r2_n64_pkg.sv` (write protocol documented in `rtl/r2/r2_n64_regs.sv`).
+- **HyperRAM config, calibration, and host memory port (`0x40`–`0x5F`)** — `rtl/r2/n64_hram_regs_pkg.sv` and `rtl/r2/n64_hram_regs.sv`.
+- **Video capture (`0x300`–`0x3FF`)** — Owned by the R2 platform's video capture stage.
 
-List of error bits:
+A few things to keep in mind when talking to the registers directly:
 
-  * Bit 0 - Memory access to an unmapped area
-  * Bit 1 - CPU instruction not implemented, currently used for cache commands only
-  * Bit 2 - CPU stall timeout
-  * Bit 3 - DDR3 timeout
-  * Bit 4 - FPU internal exception
-  * Bit 5 - PI error
-  * Bit 6 - Critical exception occurred; this is heuristic and may be a false positive
-  * Bit 7 - PIF used all 64 bytes for external communication, or an EEPROM command has an unusual length
-  * Bit 8 - RSP instruction not implemented
-  * Bit 9 - RSP stall timeout
-  * Bit 10 - RDP command not implemented
-  * Bit 11 - RDP combine mode not implemented
-  * Bit 12 - RDP combine alpha function not implemented
-  * Bit 13 - SDRAM mux timeout
-  * Bit 14 - Texture mode not implemented
-  * Bit 15 - Render mode not implemented (two-pass or copy)
-  * Bit 16 - RSP read FIFO overflow
-  * Bit 17 - DDR3/RSP write FIFO overflow
-  * Bit 18 - RSP IMEM/DMEM write/read address collision detected
-  * Bit 19 - A DDR3 requester attempted to read or write outside RDRAM
-  * Bit 20 - RSP DMA attempted to write outside RDRAM
-  * Bit 21 - RDP pixel writeback attempted to write outside RDRAM
-  * Bit 22 - RDP Z writeback attempted to write outside RDRAM
-  * Bit 23 - RSP PC modified by register access while the RSP is running
-  * Bit 24 - VI line processing did not complete in time
-  * Bit 25 - RDP mux missed a request
-  * Bit 26 - CPU write FIFO full; this indicates an internal CPU logic error
-  * Bit 27 - Simultaneous TLB access from multiple sources
-  * Bit 28 - PI DMA attempted to write outside RDRAM
+- **Write-only registers:** `CTRL`, `SYS`, pads, `PIF_ADDR`, `PIF_DATA`, and `ROM_SIZE` read back as `0`. HyperRAM configuration registers read back what was written.
+- **PIF layout:** Write PIF ROMs through `PIF_ADDR` / `PIF_DATA` as big-endian 32-bit words (first byte in bits `31:24`) at word offset `0` (NTSC), `512` (PAL), or `1024` (MPAL).
+- **Host memory port (`MEM_ADDR` / `MEM_DATA` / `MEM_CTRL`):** Gives the HPS single 32-bit beat access to any HyperRAM chip (chip in bits `24:23`, beat in bits `22:0`, auto-incrementing). Only use this while `CTRL` holds the core in reset and `STATUS` reports memory quiet (bit 3).
+- **Debug registers (`DBG_PC`–`DBG_MUX`):** Read without a clock-domain handshake, so live values can tear across samples. `TRACE_CTL` (`0x2C`) controls the PC trace buffer (`rtl/r2/n64_pc_trace.sv`).
+
+## Core error codes
+
+When the N64 core detects an internal error, the on-screen error overlay displays a hexadecimal bitmask (multiple bits can be set at once).
+
+<details>
+<summary>Error bit reference (bits 0–28)</summary>
+
+| Bit | Meaning |
+|---|---|
+| 0 | Memory access to an unmapped area |
+| 1 | CPU instruction not implemented (currently cache commands only) |
+| 2 | CPU stall timeout |
+| 3 | DDR3 timeout |
+| 4 | FPU internal exception |
+| 5 | PI error |
+| 6 | Critical exception occurred (heuristic; may be a false positive) |
+| 7 | PIF used all 64 bytes for external communication, or unusual EEPROM command length |
+| 8 | RSP instruction not implemented |
+| 9 | RSP stall timeout |
+| 10 | RDP command not implemented |
+| 11 | RDP combine mode not implemented |
+| 12 | RDP combine alpha function not implemented |
+| 13 | SDRAM mux timeout |
+| 14 | Texture mode not implemented |
+| 15 | Render mode not implemented (two-pass or copy) |
+| 16 | RSP read FIFO overflow |
+| 17 | DDR3/RSP write FIFO overflow |
+| 18 | RSP IMEM/DMEM write/read address collision |
+| 19 | DDR3 requester attempted to read or write outside RDRAM |
+| 20 | RSP DMA attempted to write outside RDRAM |
+| 21 | RDP pixel writeback attempted to write outside RDRAM |
+| 22 | RDP Z writeback attempted to write outside RDRAM |
+| 23 | RSP PC modified by register access while RSP is running |
+| 24 | VI line processing did not complete in time |
+| 25 | RDP mux missed a request |
+| 26 | CPU write FIFO full (internal CPU logic error) |
+| 27 | Simultaneous TLB access from multiple sources |
+| 28 | PI DMA attempted to write outside RDRAM |
+
+</details>
 
 ## References
 
-64DD behavior and disk handling were developed with reference to [SummerCart64](https://github.com/Polprzewodnikowy/SummerCart64) and [ares](https://github.com/ares-emulator/ares).
+Upstream 64DD behavior and disk handling were developed with reference to [SummerCart64](https://github.com/Polprzewodnikowy/SummerCart64) and [ares](https://github.com/ares-emulator/ares).
