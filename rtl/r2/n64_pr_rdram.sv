@@ -1,0 +1,238 @@
+// RDRAM bridge for the unified R2 PR platform: adapts n64top's 64-bit MiSTer DDR3 interface
+// (DDR3Mux.vhd, i_clk_mem = 125 MHz) to the static platform's 256-bit striped HyperRAM master
+// (R2_hram4_sys, i_clk_hram = i_clk_gpu = 162.5 MHz).
+//
+// Each 256-bit HyperRAM line holds four 64-bit RDRAM words. Commands cross into i_clk_hram in
+// FIFO order and execute strictly in order, preserving read-after-write coherence. Reads issue
+// bursts of up to 4 lines (128 bytes = 16 RDRAM words) per HyperRAM command.
+module n64_pr_rdram (
+    // Core RDRAM port (i_clk_mem = clk2x, 125 MHz)
+    input  logic         i_clk_mem,
+    input  logic         i_rst_mem,
+    output logic         o_ddr3_busy,
+    output logic [63:0]  o_ddr3_dout,
+    output logic         o_ddr3_dout_ready,
+    input  logic [7:0]   i_ddr3_burstcnt,
+    input  logic [21:0]  i_ddr3_addr,
+    input  logic [63:0]  i_ddr3_din,
+    input  logic [7:0]   i_ddr3_be,
+    input  logic         i_ddr3_we,
+    input  logic         i_ddr3_rd,
+
+    // Platform 256-bit HyperRAM port (i_clk_hram = i_clk_gpu, 162.5 MHz)
+    input  logic         i_clk_hram,
+    input  logic         i_rst_hram,
+    output logic         o_hram_cmd_valid,
+    input  logic         i_hram_cmd_ready,
+    output logic         o_hram_cmd_we,
+    output logic [26:5]  o_hram_cmd_addr,
+    output logic [1:0]   o_hram_cmd_len,
+    output logic [255:0] o_hram_cmd_wdata,
+    output logic [31:0]  o_hram_cmd_wstrb,
+    input  logic         i_hram_rsp_valid,
+    output logic         o_hram_rsp_ready,
+    input  logic [255:0] i_hram_rsp_data,
+    input  logic         i_hram_rsp_error,
+
+    output logic         o_rsp_overflow,
+    output logic         o_rsp_error,
+    output logic [4:0]   o_dbg
+);
+    typedef struct packed {
+        logic        we;
+        logic [21:0] addr;
+        logic [7:0]  words;
+        logic [63:0] data;
+        logic [7:0]  be;
+    } cmd_t;
+
+    // ------------------------------------------------------------------
+    // Core memory clock <-> HyperRAM clock CDC FIFOs
+    // ------------------------------------------------------------------
+    cmd_t cmd_in, cmd_out;
+    logic cmd_empty, cmd_pop, cmd_overflow;
+    assign cmd_in = '{
+        we:    i_ddr3_we,
+        addr:  i_ddr3_addr,
+        words: i_ddr3_burstcnt,
+        data:  i_ddr3_din,
+        be:    i_ddr3_be
+    };
+
+    n64_cdc_fifo #(.WIDTH($bits(cmd_t)), .ABITS(4)) u_cmd (
+        .i_wclk     (i_clk_mem),
+        .i_wrst     (i_rst_mem),
+        .i_wen      ((i_ddr3_we | i_ddr3_rd) & ~o_ddr3_busy),
+        .i_wdata    (cmd_in),
+        .o_wfull    (o_ddr3_busy),
+        .o_overflow (cmd_overflow),
+        .i_rclk     (i_clk_hram),
+        .i_rrst     (i_rst_hram),
+        .i_ren      (cmd_pop),
+        .o_rdata    (cmd_out),
+        .o_rempty   (cmd_empty)
+    );
+
+    logic        rsp_push, rsp_full, rsp_empty;
+    logic [63:0] rsp_in, rsp_out;
+
+    n64_cdc_fifo #(.WIDTH(64), .ABITS(4)) u_rsp (
+        .i_wclk     (i_clk_hram),
+        .i_wrst     (i_rst_hram),
+        .i_wen      (rsp_push),
+        .i_wdata    (rsp_in),
+        .o_wfull    (rsp_full),
+        .o_overflow (o_rsp_overflow),
+        .i_rclk     (i_clk_mem),
+        .i_rrst     (i_rst_mem),
+        .i_ren      (1'b1),
+        .o_rdata    (rsp_out),
+        .o_rempty   (rsp_empty)
+    );
+
+    assign o_ddr3_dout       = rsp_out;
+    assign o_ddr3_dout_ready = !rsp_empty;
+
+    // ------------------------------------------------------------------
+    // HyperRAM command / unpack FSM (i_clk_hram)
+    // All o_hram_cmd_* outputs are pure flip-flops and o_hram_rsp_ready is
+    // constant 1'b1 (backed by a 4-line buffer; at most 4 lines are ever in
+    // flight), eliminating the 162.5 MHz PR boundary path to u_hram_drain.
+    // ------------------------------------------------------------------
+    typedef enum logic [1:0] {
+        S_IDLE    = 2'd0,
+        S_CMD_OUT = 2'd1,
+        S_RD_PREP = 2'd2,
+        S_RD_WAIT = 2'd3
+    } state_t;
+
+    state_t       state;
+    logic [21:0]  cur_addr;
+    logic [7:0]   rem_words;
+    logic [2:0]   beats_left;
+    logic         rsp_err_sticky;
+
+    // 4-entry 256-bit response line buffer (max 4 beats per burst -> never overflows)
+    logic [255:0] line_buf [4];
+    logic [1:0]   line_wr_ptr, line_rd_ptr;
+    logic [2:0]   line_count;
+
+    // Pure output registers driving the PR boundary
+    logic         cmd_valid_r;
+    logic         cmd_we_r;
+    logic [26:5]  cmd_addr_r;
+    logic [1:0]   cmd_len_r;
+    logic [255:0] cmd_wdata_r;
+    logic [31:0]  cmd_wstrb_r;
+
+    assign o_hram_cmd_valid = cmd_valid_r;
+    assign o_hram_cmd_we    = cmd_we_r;
+    assign o_hram_cmd_addr  = cmd_addr_r;
+    assign o_hram_cmd_len   = cmd_len_r;
+    assign o_hram_cmd_wdata = cmd_wdata_r;
+    assign o_hram_cmd_wstrb = cmd_wstrb_r;
+    assign o_hram_rsp_ready = 1'b1;
+
+    // Burst calculation for S_RD_PREP (up to 4 lines = 128 bytes per burst)
+    wire [8:0] total_lanes  = {7'd0, cur_addr[1:0]} + {1'b0, rem_words};
+    wire [8:0] lines_needed = (total_lanes + 9'd3) >> 2;
+    wire [2:0] burst_lines  = (lines_needed > 9'd4) ? 3'd4 : lines_needed[2:0];
+
+    wire line_have    = (line_count != 3'd0);
+    wire line_pop     = (state == S_RD_WAIT) && line_have && !rsp_full &&
+                        (cur_addr[1:0] == 2'd3 || rem_words == 8'd1);
+    wire line_push    = (state == S_RD_WAIT) && i_hram_rsp_valid;
+
+    always_comb begin
+        cmd_pop  = (state == S_IDLE) && !cmd_empty;
+        rsp_push = (state == S_RD_WAIT) && line_have && !rsp_full;
+        rsp_in   = line_buf[line_rd_ptr][cur_addr[1:0]*64 +: 64];
+    end
+
+    always_ff @(posedge i_clk_hram) begin
+        if (i_rst_hram) begin
+            state          <= S_IDLE;
+            cur_addr       <= 22'd0;
+            rem_words      <= 8'd0;
+            beats_left     <= 3'd0;
+            line_wr_ptr    <= 2'd0;
+            line_rd_ptr    <= 2'd0;
+            line_count     <= 3'd0;
+            rsp_err_sticky <= 1'b0;
+            cmd_valid_r    <= 1'b0;
+            cmd_we_r       <= 1'b0;
+            cmd_addr_r     <= 22'd0;
+            cmd_len_r      <= 2'd0;
+            cmd_wdata_r    <= 256'd0;
+            cmd_wstrb_r    <= 32'd0;
+        end else begin
+            if (i_hram_rsp_valid && i_hram_rsp_error) rsp_err_sticky <= 1'b1;
+
+            case (state)
+                S_IDLE: begin
+                    cmd_valid_r <= 1'b0;
+                    if (!cmd_empty) begin
+                        cur_addr <= cmd_out.addr;
+                        if (cmd_out.we) begin
+                            cmd_valid_r <= 1'b1;
+                            cmd_we_r    <= 1'b1;
+                            cmd_addr_r  <= {2'b00, cmd_out.addr[21:2]};
+                            cmd_len_r   <= 2'd0;
+                            cmd_wdata_r <= {4{cmd_out.data}};
+                            cmd_wstrb_r <= 32'(cmd_out.be) << {cmd_out.addr[1:0], 3'b000};
+                            state       <= S_CMD_OUT;
+                        end else begin
+                            rem_words <= (cmd_out.words == 8'd0) ? 8'd1 : cmd_out.words;
+                            state     <= S_RD_PREP;
+                        end
+                    end
+                end
+
+                S_RD_PREP: begin
+                    cmd_valid_r <= 1'b1;
+                    cmd_we_r    <= 1'b0;
+                    cmd_addr_r  <= {2'b00, cur_addr[21:2]};
+                    cmd_len_r   <= 2'(burst_lines - 3'd1);
+                    cmd_wdata_r <= 256'd0;
+                    cmd_wstrb_r <= 32'd0;
+                    beats_left  <= burst_lines;
+                    line_wr_ptr <= 2'd0;
+                    line_rd_ptr <= 2'd0;
+                    line_count  <= 3'd0;
+                    state       <= S_CMD_OUT;
+                end
+
+                S_CMD_OUT: begin
+                    if (i_hram_cmd_ready) begin
+                        cmd_valid_r <= 1'b0;
+                        state       <= cmd_we_r ? S_IDLE : S_RD_WAIT;
+                    end
+                end
+
+                S_RD_WAIT: begin
+                    if (line_push) begin
+                        line_buf[line_wr_ptr] <= i_hram_rsp_data;
+                        line_wr_ptr           <= line_wr_ptr + 2'd1;
+                        beats_left            <= beats_left - 3'd1;
+                    end
+                    if (line_pop) begin
+                        line_rd_ptr <= line_rd_ptr + 2'd1;
+                    end
+                    line_count <= line_count + {2'd0, line_push} - {2'd0, line_pop};
+
+                    if (line_have && !rsp_full) begin
+                        cur_addr  <= cur_addr + 22'd1;
+                        rem_words <= rem_words - 8'd1;
+                        if (line_pop && (beats_left == 3'd0) && !line_push && (line_count == 3'd1)) begin
+                            state <= (rem_words == 8'd1) ? S_IDLE : S_RD_PREP;
+                        end
+                    end
+                end
+            endcase
+        end
+    end
+
+    assign o_rsp_error = rsp_err_sticky;
+    assign o_dbg       = {rsp_err_sticky, line_have, cmd_empty, state};
+    wire unused = &{1'b0, cmd_overflow};
+endmodule

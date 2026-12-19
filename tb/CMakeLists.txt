@@ -152,6 +152,26 @@ verilate(tb_r2_n64_block TOP_MODULE R2_N64_Block PREFIX Vblock
     VERILATOR_ARGS -Wall -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME -Wno-PROCASSINIT -O3 --public-flat-rw)
 add_test(NAME r2_n64_block COMMAND tb_r2_n64_block)
 
+# Unified PR memory bridges (n64_pr_rdram + n64_pr_cart).
+add_executable(tb_n64_pr_mem n64_pr_mem_tb.cpp)
+verilate(tb_n64_pr_mem TOP_MODULE n64_pr_rdram PREFIX Vn64_pr_rdram
+    SOURCES ${CMAKE_SOURCE_DIR}/rtl/r2/n64_cdc_fifo.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pr_rdram.sv
+    VERILATOR_ARGS -Wall -O3)
+verilate(tb_n64_pr_mem TOP_MODULE n64_pr_cart PREFIX Vn64_pr_cart
+    SOURCES ${CMAKE_SOURCE_DIR}/rtl/r2/n64_cdc_fifo.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pr_cart.sv
+    VERILATOR_ARGS -Wall -O3)
+add_test(NAME n64_pr_mem COMMAND tb_n64_pr_mem)
+
+# Unified PR persona wrapper (r2_n64_persona.sv) around n64top_stub.
+add_executable(tb_r2_n64_persona tb_r2_n64_persona.cpp)
+verilate(tb_r2_n64_persona TOP_MODULE R2_Amiga_Block PREFIX Vpersona
+    SOURCES ${r2_n64_regs_rtl} ${CMAKE_SOURCE_DIR}/rtl/r2/n64_reset_sync.sv
+            ${CMAKE_SOURCE_DIR}/rtl/r2/n64_cdc_fifo.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pc_trace.sv
+            ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pr_rdram.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pr_cart.sv
+            ${CMAKE_CURRENT_SOURCE_DIR}/n64top_stub.sv ${CMAKE_SOURCE_DIR}/rtl/r2/r2_n64_persona.sv
+    VERILATOR_ARGS -Wall -Wno-PINCONNECTEMPTY -Wno-DECLFILENAME -Wno-PROCASSINIT -Wno-SYNCASYNCNET -O3)
+add_test(NAME r2_n64_persona COMMAND tb_r2_n64_persona)
+
 # The PC trace against a model, in each of its modes.
 add_executable(tb_n64_pc_trace tb_n64_pc_trace.cpp)
 verilate(tb_n64_pc_trace TOP_MODULE n64_pc_trace PREFIX Vtrace SOURCES ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pc_trace.sv

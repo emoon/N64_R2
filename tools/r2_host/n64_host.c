@@ -151,6 +151,7 @@ enum { kChipBeats = 1 << 23, kPageBeats = 256, kBeatsPerMiB = 1 << 18 };
 #define VENDOR_APMEMORY 0x0Du
 
 static volatile uint32_t *g_regs;
+static int g_pr_mode;
 
 static uint32_t rd(uint32_t off) { return g_regs[off >> 2]; }
 static void wr(uint32_t off, uint32_t v) { g_regs[off >> 2] = v; }
@@ -188,15 +189,29 @@ typedef int command_fn(int count, const uint32_t *args);
 
 // ---- registers and HyperRAM set-up ----
 
+static int check_reg_offset(uint32_t off) {
+    const uint32_t max_off = g_pr_mode ? (WINDOW_SIZE - 0x800u - 4u) : (WINDOW_SIZE - 4u);
+    if (off > max_off) {
+        fprintf(stderr, "offset 0x%x out of range (max 0x%x in %s mode)\n",
+                off, max_off, g_pr_mode ? "PR" : "standalone");
+        return -1;
+    }
+    return 0;
+}
+
 static int cmd_peek(int count, const uint32_t *args) {
     (void)count;
-    printf("0x%03x = 0x%08x\n", args[0] & ~3u, rd(args[0] & ~3u));
+    const uint32_t off = args[0] & ~3u;
+    if (check_reg_offset(off) != 0) return kBadArguments;
+    printf("0x%03x = 0x%08x\n", off, rd(off));
     return kDone;
 }
 
 static int cmd_poke(int count, const uint32_t *args) {
     (void)count;
-    wr(args[0] & ~3u, args[1]);
+    const uint32_t off = args[0] & ~3u;
+    if (check_reg_offset(off) != 0) return kBadArguments;
+    wr(off, args[1]);
     return kDone;
 }
 
@@ -277,12 +292,16 @@ static unsigned chips_answering(void) {
 static int cmd_status(int count, const uint32_t *args) {
     (void)count, (void)args;
     uint32_t st = rd(R_STATUS);
+    printf("ID          = 0x%08x\n", rd(R_ID));
+    printf("STATUS      = 0x%08x (pll_locked=%u: core=%u video=%u hram=%u mem_quiet=%u)\n", st, st & 1u, (st >> 8) & 1u,
+           (st >> 9) & 1u, (st >> 10) & 1u, (st & STATUS_MEM_QUIET) != 0u);
+    if (g_pr_mode) {
+        printf("PR mode: HyperRAM is owned by the static platform (use r2_hram_cal for HyperRAM telemetry).\n");
+        return kDone;
+    }
     uint32_t hs = rd(R_HRAM_STATUS);
     uint32_t c0 = rd(R_HRAM_CFG0);
     uint32_t c1 = rd(R_HRAM_CFG1);
-    printf("ID          = 0x%08x\n", rd(R_ID));
-    printf("STATUS      = 0x%08x (pll_locked=%u: core=%u video=%u hram=%u)\n", st, st & 1u, (st >> 8) & 1u, (st >> 9) & 1u,
-           (st >> 10) & 1u);
     printf("HRAM_STATUS = 0x%08x (ready=0x%x overflow=%u mr_busy=%u)\n", hs, hs & 0xFu, (hs >> 4) & 1u,
            (hs >> 5) & 1u);
     printf("HRAM_CFG0   = 0x%08x (MR0=0x%02x MR4=0x%02x MR8=0x%02x rlat=%u wlat=%u)\n", c0, c0 & 0xFFu,
@@ -652,8 +671,13 @@ static int cmd_dbg(int count, const uint32_t *args) {
         printf("PC 0x%08x  sequencer %s%s  RDRAM port busy %u we %u rd %u\n", rd(R_DBG_PC), NAME_OF(kSequencerNames, seq),
                (ss >> 5) & 1u ? " (CPU held)" : "", (ss >> 8) & 1u, (ss >> 9) & 1u, (ss >> 10) & 1u);
         printf("   RDRAM port: busy for %u cycles since reset; adapter fifo overflow %u\n", ss >> 16, (mem >> 28) & 1u);
-        printf("   chip 0: %u commands done, state %s, core command valid %u ready %u wnext %u, host has the chips %u\n", mem & 0xFFFFu,
-               NAME_OF(kChipStateNames, tx), (mem >> 20) & 1u, (mem >> 21) & 1u, (mem >> 22) & 1u, (mem >> 23) & 1u);
+        if (g_pr_mode) {
+            printf("   PR memory faults: rdram_rsp=%u hram_wrsp=%u cart_ddr=%u ddr_wrsp=%u\n",
+                   mem & 1u, (mem >> 1) & 1u, (mem >> 2) & 1u, (mem >> 3) & 1u);
+        } else {
+            printf("   chip 0: %u commands done, state %s, core command valid %u ready %u wnext %u, host has the chips %u\n", mem & 0xFFFFu,
+                   NAME_OF(kChipStateNames, tx), (mem >> 20) & 1u, (mem >> 21) & 1u, (mem >> 22) & 1u, (mem >> 23) & 1u);
+        }
         const uint32_t req = rd(R_DBG_REQ), mux = rd(R_DBG_MUX);
         const uint32_t sdr = mux >> 16, sdr_state = sdr >> 13;
         printf("   reset sequencer: %u writes sent again, %u answers; mux: waiting 0x%03x state %u fifos 0x%x; adapter 0x%x\n", req & 0xFFFFu, req >> 16,
@@ -750,8 +774,41 @@ static int cmd_pif(int count, const uint32_t *args) {
     return result;
 }
 
+#define PR_DDR_BASE   0xE0000000u
+#define PR_CART_OFF   0x01000000u  // 16 MiB: 0..16 MiB is 9th-bits/saves, 16..80 MiB is cart ROM
+#define VDMA_ID_VALUE 0x56444D41u  // "VDMA" (R2_vid_dma at 0x20001B00 = g_regs + 0x300)
+#define VDMA_CTRL     0x304u
+#define VDMA_STATUS   0x308u
+#define VDMA_FRAMES   0x320u
+#define VDMA_MEAS     0x324u
+
 // Beat X / 4 of chip 2 holds ROM bytes X to X + 3, little endian; chip 3 follows chip 2.
+// In unified PR mode, the cartridge window lives directly in reserved HPS DDR4 at 0xE1000000.
 static int store_rom(const uint8_t *z64, size_t size) {
+    if (size < 4u || size > kRomMaxBytes || (size & 3u) != 0u) return -1;
+    if (g_pr_mode) {
+        int fd = open("/dev/mem", O_RDWR | O_SYNC);
+        if (fd < 0) {
+            perror("open /dev/mem (PR cart)");
+            return -1;
+        }
+        size_t map_len = (size + 0xFFFu) & ~(size_t)0xFFFu;
+        void *dst = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)(PR_DDR_BASE + PR_CART_OFF));
+        close(fd);
+        if (dst == MAP_FAILED) {
+            perror("mmap PR cart DDR4");
+            return -1;
+        }
+        // Use aligned 32-bit stores on O_SYNC Device memory (aarch64 memcpy can issue unaligned 8/16B stores -> SIGBUS)
+        volatile uint32_t *words = (volatile uint32_t *)dst;
+        const size_t nwords = size / 4u;
+        for (size_t w = 0; w < nwords; ++w) words[w] = le32(z64 + w * 4u);
+        __sync_synchronize();
+        uint32_t first = words[0];
+        uint32_t last  = words[nwords - 1u];
+        munmap(dst, map_len);
+        return (first == le32(z64) && last == le32(z64 + size - 4u)) ? 0 : -1;
+    }
     mem_seek(kRomFirstChip, 0);
     for (size_t i = 0; i < size; i += 4)
         if (mem_put(le32(z64 + i)) != 0) return -1;
@@ -814,6 +871,10 @@ enum { kCapMaxPixels = 1 << 18, kCapTimeoutMs = 1000 };
 static int capture_present(void) {
     const uint32_t id = rd(R_CAP_ID);
     if (id == CAP_ID_VALUE) return 0;
+    if (id == VDMA_ID_VALUE) {
+        printf("live/shot are not supported on the VID_DMA backend (ID 0x%08x); use vstatus or R2 framebuffer scanout\n", id);
+        return -1;
+    }
     printf("no capture stage here: ID 0x%08x, expected 0x%08x\n", id, CAP_ID_VALUE);
     return -1;
 }
@@ -821,6 +882,17 @@ static int capture_present(void) {
 static int cmd_vstatus(int count, const uint32_t *args) {
     (void)count;
     (void)args;
+    if (rd(R_CAP_ID) == VDMA_ID_VALUE) {
+        const uint32_t ctrl = rd(VDMA_CTRL), st = rd(VDMA_STATUS), meas = rd(VDMA_MEAS);
+        const uint32_t frames = rd(VDMA_FRAMES);
+        usleep(200000);
+        const uint32_t frames2 = rd(VDMA_FRAMES);
+        printf("VID_DMA CTRL=0x%x (en=%u clk_sel=%u) STATUS=0x%08x (ovf=%u bresp=%u wr_frames=%u)\n",
+               ctrl, ctrl & 1u, (ctrl >> 5) & 1u, st, (st >> 1) & 1u, (st >> 2) & 1u, st >> 16);
+        printf("frames %u (%.1f Hz)\n", frames2, (frames2 - frames) / 0.2);
+        printf("video: %u pixels in the last line, %u lines in the last frame\n", meas & 0xFFFu, (meas >> 16) & 0xFFFu);
+        return kDone;
+    }
     if (capture_present() != 0) return kFailed;
     const uint32_t cfg = rd(R_CAP_CFG), status = rd(R_CAP_STATUS), size = rd(R_CAP_SIZE), meas = rd(R_CAP_MEAS);
     printf("CAP_CFG    = 0x%x (every 2nd pixel %u, every 2nd line %u, live %u)\n", cfg, cfg & 1u, (cfg >> 1) & 1u, (cfg >> 2) & 1u);
@@ -947,36 +1019,37 @@ struct arg_spec {
 static const struct {
     const char *name;
     command_fn *run;
-    int takes_file;  // the first argument is a file name, the numbers follow it
+    int takes_file;       // the first argument is a file name, the numbers follow it
     int required;
+    int standalone_only;  // requires standalone N64 HyperRAM registers (0x40..0x5F), unavailable in PR mode
     struct arg_spec arg[kMaxArgs];
-    const char *note;  // added to the usage line, or NULL
+    const char *note;     // added to the usage line, or NULL
 } kCommands[] = {
-    {"status", cmd_status, 0, 0, {{0}}, NULL},
-    {"peek", cmd_peek, 0, 1, {OFFSET}, NULL},
-    {"poke", cmd_poke, 0, 2, {OFFSET, {"value", ANY_VALUE}}, NULL},
-    {"mr", cmd_mr, 0, 1, {MR_NUMBER}, NULL},
-    {"mrw", cmd_mrw, 0, 2, {MR_NUMBER, {"value", 0, 0xFF}}, NULL},
-    {"reinit", cmd_reinit, 0, 0, {{0}}, NULL},
-    {"set", cmd_set, 0, 2, {{"delay", 0, kDelays - 1}, {"phase", 0, kPhases - 1}}, NULL},
-    {"probe", cmd_probe, 0, 0, {{0}}, NULL},
-    {"sweep", cmd_sweep, 0, 0, {{"reads per setting", 1, 1000}}, NULL},
-    {"memtest", cmd_memtest, 0, 0, {{"MiB per chip", 0, 32}}, "0 = address bits only"},
-    {"memsweep", cmd_memsweep, 0, 0, {{"reads per chip and setting", 1, 1000}}, NULL},
-    {"memrd", cmd_memrd, 0, 2, {CHIP, BEAT, {"count", 1, 4096}}, NULL},
-    {"memlook", cmd_memlook, 0, 2, {CHIP, BEAT, {"count", 1, 4096}}, "no reset, core must be idle"},
-    {"memwr", cmd_memwr, 0, 3, {CHIP, BEAT, {"value", ANY_VALUE}}, NULL},
-    {"memfill", cmd_memfill, 0, 2, {CHIP, {"MiB", 1, 32}, {"value", ANY_VALUE}}, NULL},
-    {"pc", cmd_pc, 0, 0, {{"samples", 1, kPcMaxSamples}}, NULL},
-    {"dbg", cmd_dbg, 0, 0, {{"samples", 1, 100}}, NULL},
-    {"tracemode", cmd_tracemode, 0, 1, {{"mode", 0, kTraceModes - 1}}, "+1 jumps only, +2 fold loops, +4 keep the last entries"},
-    {"trace", cmd_trace, 0, 1, {{"mode", 0, kTraceModes - 1}, {"entries", 1, kTraceEntries}}, "the mode given to tracemode"},
-    {"pif", cmd_pif, 1, 1, {{"image", 0, 2}}, "NTSC, PAL, MPAL"},
-    {"load", cmd_load, 1, 0, {{"CIC", 0, 14}}, NULL},
-    {"run", cmd_run, 0, 0, {{0}}, NULL},
-    {"vstatus", cmd_vstatus, 0, 0, {{0}}, NULL},
-    {"shot", cmd_shot, 1, 0, {{"every 2nd pixel", 0, 1}, {"every 2nd line", 0, 1}}, NULL},
-    {"live", cmd_live, 0, 1, {{"on", 0, 1}}, NULL},
+    {"status", cmd_status, 0, 0, 0, {{0}}, NULL},
+    {"peek", cmd_peek, 0, 1, 0, {OFFSET}, NULL},
+    {"poke", cmd_poke, 0, 2, 0, {OFFSET, {"value", ANY_VALUE}}, NULL},
+    {"mr", cmd_mr, 0, 1, 1, {MR_NUMBER}, NULL},
+    {"mrw", cmd_mrw, 0, 2, 1, {MR_NUMBER, {"value", 0, 0xFF}}, NULL},
+    {"reinit", cmd_reinit, 0, 0, 1, {{0}}, NULL},
+    {"set", cmd_set, 0, 2, 1, {{"delay", 0, kDelays - 1}, {"phase", 0, kPhases - 1}}, NULL},
+    {"probe", cmd_probe, 0, 0, 1, {{0}}, NULL},
+    {"sweep", cmd_sweep, 0, 0, 1, {{"reads per setting", 1, 1000}}, NULL},
+    {"memtest", cmd_memtest, 0, 0, 1, {{"MiB per chip", 0, 32}}, "0 = address bits only"},
+    {"memsweep", cmd_memsweep, 0, 0, 1, {{"reads per chip and setting", 1, 1000}}, NULL},
+    {"memrd", cmd_memrd, 0, 2, 1, {CHIP, BEAT, {"count", 1, 4096}}, NULL},
+    {"memlook", cmd_memlook, 0, 2, 1, {CHIP, BEAT, {"count", 1, 4096}}, "no reset, core must be idle"},
+    {"memwr", cmd_memwr, 0, 3, 1, {CHIP, BEAT, {"value", ANY_VALUE}}, NULL},
+    {"memfill", cmd_memfill, 0, 2, 1, {CHIP, {"MiB", 1, 32}, {"value", ANY_VALUE}}, NULL},
+    {"pc", cmd_pc, 0, 0, 0, {{"samples", 1, kPcMaxSamples}}, NULL},
+    {"dbg", cmd_dbg, 0, 0, 0, {{"samples", 1, 100}}, NULL},
+    {"tracemode", cmd_tracemode, 0, 1, 0, {{"mode", 0, kTraceModes - 1}}, "+1 jumps only, +2 fold loops, +4 keep the last entries"},
+    {"trace", cmd_trace, 0, 1, 0, {{"mode", 0, kTraceModes - 1}, {"entries", 1, kTraceEntries}}, "the mode given to tracemode"},
+    {"pif", cmd_pif, 1, 1, 0, {{"image", 0, 2}}, "NTSC, PAL, MPAL"},
+    {"load", cmd_load, 1, 0, 0, {{"CIC", 0, 14}}, NULL},
+    {"run", cmd_run, 0, 0, 0, {{0}}, NULL},
+    {"vstatus", cmd_vstatus, 0, 0, 0, {{0}}, NULL},
+    {"shot", cmd_shot, 1, 0, 0, {{"every 2nd pixel", 0, 1}, {"every 2nd line", 0, 1}}, NULL},
+    {"live", cmd_live, 0, 1, 0, {{"on", 0, 1}}, NULL},
 };
 
 // The number of arguments command c has a place for.
@@ -1035,6 +1108,11 @@ static int parse_args(int c, int count, char **texts, uint32_t *args) {
 static int dispatch(int argc, char **argv) {
     const int c = find_command(argc < 2 ? "status" : argv[1]);
     if (c < 0) return usage();
+    if (g_pr_mode && kCommands[c].standalone_only) {
+        fprintf(stderr, "%s: not available in unified PR mode (HyperRAM is owned by the static platform; use r2_hram_cal)\n",
+                kCommands[c].name);
+        return kFailed;
+    }
     int first = 2;  // the first argument after the command name
     if (kCommands[c].takes_file) {
         if (argc < 3) return usage();
@@ -1058,8 +1136,14 @@ int main(int argc, char **argv) {
         return kFailed;
     }
     g_regs = (volatile uint32_t *)m;
-    if (rd(R_ID) != ID_VALUE) {
-        fprintf(stderr, "ID is 0x%08x, not 0x%08x: the N64 core is not loaded\n", rd(R_ID), ID_VALUE);
+    if (rd(R_ID) == ID_VALUE) {
+        g_pr_mode = 0;
+    } else if (((volatile uint32_t *)m)[0x800u / 4] == ID_VALUE) {
+        g_regs = (volatile uint32_t *)m + (0x800u / 4);
+        g_pr_mode = 1;
+    } else {
+        fprintf(stderr, "ID is 0x%08x (PR+0x800: 0x%08x), not 0x%08x: the N64 core is not loaded\n",
+                rd(R_ID), ((volatile uint32_t *)m)[0x800u / 4], ID_VALUE);
         return kFailed;
     }
     return dispatch(argc, argv);

@@ -59,14 +59,15 @@ def check_use2xclock():
     vhdl = strip_vhdl_comments((root / "rtl/n64top.vhd").read_text())
     if not re.search(r"use2Xclock\s*:\s*std_logic\s*:=\s*'1'", vhdl):
         errors.append("rtl/n64top.vhd: the generic use2Xclock needs the default := '1'")
-    block = (root / "rtl/r2/R2_N64_Block.sv").read_text()
-    if re.search(r"n64top\s*#", block):
-        errors.append("R2_N64_Block.sv sets a parameter of n64top: a SystemVerilog value reaches a std_logic generic as 'X'")
+    for top in ("rtl/r2/R2_N64_Block.sv", "rtl/r2/r2_n64_persona.sv"):
+        block = (root / top).read_text()
+        if re.search(r"n64top\s*#", block):
+            errors.append(f"{top} sets a parameter of n64top: a SystemVerilog value reaches a std_logic generic as 'X'")
 
 
 def check_source_list():
     listed = set(re.findall(r"^\s+([\w/]+\.(?:sv|vhd))\s*$", (root / "rtl/r2/n64_r2.tcl").read_text(), re.M))
-    listed.add("r2/R2_N64_Block.sv")
+    listed.update({"r2/R2_N64_Block.sv", "r2/n64_pr_rdram.sv", "r2/n64_pr_cart.sv", "r2/r2_n64_persona.sv"})
     present = {p.relative_to(root / "rtl").as_posix() for p in (root / "rtl").rglob("*") if p.suffix in (".sv", ".vhd")}
     for name in sorted(listed - present):
         errors.append(f"n64_r2.tcl names {name}, which does not exist")
@@ -77,6 +78,9 @@ def check_source_list():
 def check_sdc_names():
     wanted = {
         "rtl/r2/R2_N64_Block.sv": ["u_regs", "u_mem"],
+        "rtl/r2/r2_n64_persona.sv": ["u_regs", "u_rdram", "u_cart"],
+        "rtl/r2/n64_pr_rdram.sv": ["u_cmd", "u_rsp"],
+        "rtl/r2/n64_pr_cart.sv": ["u_req", "u_rsp"],
         "rtl/r2/n64_hram_mem.sv": ["u_rdram", "u_cart", "u_hram4"],
         "rtl/r2/n64_hram_rdram.sv": ["u_cmd", "u_rsp"],
         "rtl/r2/n64_hram_cart.sv": ["u_req", "u_rsp"],
@@ -89,7 +93,9 @@ def check_sdc_names():
         "rtl/cpu_datacache.vhd": ["icache"],
         "rtl/dcache_data.sv": ["fill_arrived", "fill_waiting"],
     }
-    sdc = (root / "rtl/r2/n64_r2.sdc").read_text() + (root / "rtl/dcache_data.sdc").read_text()
+    sdc = ((root / "rtl/r2/n64_r2.sdc").read_text()
+           + (root / "rtl/r2/n64_pr.sdc").read_text()
+           + (root / "rtl/dcache_data.sdc").read_text())
     for path, names in wanted.items():
         text = (root / path).read_text()
         for name in names:
