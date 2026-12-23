@@ -194,6 +194,7 @@ architecture arch of RSP is
    signal PC_trigger                : std_logic := '0';
    signal PC_out                    : unsigned(11 downto 0);
    signal break_core                : std_logic;
+   signal sstep_halt_core           : std_logic;
    
    signal core_reg_addr             : unsigned(4 downto 0);
    signal core_reg_dataWrite        : unsigned(31 downto 0);
@@ -387,7 +388,7 @@ begin
                   irq_out <= '1';
                end if;
             end if;
-            
+
             if (SP_STATUS_halt = '0') then
                SP_PC <= PC_out;
             end if;
@@ -447,6 +448,10 @@ begin
                      end if;
                   when others => null;
                end case;
+            end if;
+
+            if (sstep_halt_core = '1') then
+               SP_STATUS_halt <= '1';
             end if;
             
             -- Bus/DMA Memory access
@@ -771,6 +776,8 @@ begin
       PC_in                 => SP_PC,     
       PC_out                => PC_out,    
       break_out             => break_core,
+      singlestep            => SP_STATUS_singlestep,
+      sstep_halt            => sstep_halt_core,
       
       imem_addr             => imem_address_b,
       imem_dataRead         => imem_q_b,

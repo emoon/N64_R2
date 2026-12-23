@@ -18,6 +18,8 @@ entity RSP_core is
       PC_in                 : in  unsigned(11 downto 0);
       PC_out                : out unsigned(11 downto 0);
       break_out             : out std_logic;
+      singlestep            : in  std_logic;
+      sstep_halt            : out std_logic;
       
       imem_addr             : out std_logic_vector(9 downto 0);
       imem_dataRead         : in  std_logic_vector(31 downto 0);
@@ -100,6 +102,11 @@ architecture arch of RSP_core is
    
    -- regs           
    signal fetchNew                     : std_logic := '0';
+   signal sstep_wait                   : std_logic := '0';
+   signal sstep_done                   : std_logic := '0';
+   signal branchPending                : std_logic := '0';
+   signal branchTarget                 : unsigned(11 downto 0) := (others => '0');
+   signal sstep_stop_fetch             : std_logic;
             
    -- stage 2  
    -- wires
@@ -331,6 +338,8 @@ architecture arch of RSP_core is
    signal cmpZero                      : std_logic;
    signal PCnext                       : unsigned(11 downto 0) := (others => '0');
    signal PCnextBranch                 : unsigned(17 downto 0) := (others => '0');
+   signal branchTaken                  : std_logic;
+   signal branchTargetNext             : unsigned(11 downto 0);
    signal FetchAddr                    : unsigned(11 downto 0) := (others => '0');
    
    signal resultDataMuxed              : unsigned(31 downto 0);
@@ -543,27 +552,56 @@ begin
    PC_out <= PC;
    
    imem_addr <= std_logic_vector(FetchAddr(11 downto 2));
-   
+
+   sstep_stop_fetch <= '1' when (singlestep = '1' and (decodeNew = '1' or stall2 = '1')) else '0';
+   sstep_halt       <= '1' when (ce_1x = '1' and (sstep_done = '1' or (sstep_wait = '1' and decodeNew = '0' and stall2 = '0' and executeNew = '1'))) else '0';
+
    process (clk1x)
    begin
       if (rising_edge(clk1x)) then
       
          if (ce_1x = '0') then
          
-            fetchNew <= '0';
-            PC       <= PC_in;
+            fetchNew   <= '0';
+            sstep_wait <= '0';
+            sstep_done <= '0';
+            PC         <= PC_in;
          
          else
             
-            if (stall = 0) then
-               PC       <= FetchAddr;
-               fetchNew <= '1';
+            if (sstep_wait = '1') then
+               if (stall3 = '0' and branchTaken = '1') then
+                  branchPending <= '1';
+                  branchTarget  <= branchTargetNext;
+               end if;
+               if (sstep_halt = '1') then
+                  sstep_done <= '1';
+               end if;
+            elsif (sstep_stop_fetch = '1') then
+               fetchNew   <= '0';
+               sstep_wait <= '1';
+               if (stall3 = '0' and branchTaken = '1') then
+                  branchPending <= '1';
+                  branchTarget  <= branchTargetNext;
+               end if;
+            elsif (stall = 0) then
+               PC <= FetchAddr;
+               if (fetchNew = '1') then
+                  branchPending <= '0';
+               end if;
+               if (singlestep = '1' and fetchNew = '1') then
+                  fetchNew   <= '0';
+                  sstep_wait <= '1';
+               else
+                  fetchNew   <= '1';
+               end if;
             end if;
             
          end if;
          
-         if (PC_trigger = '1') then
-            PC <= PC_in;
+         if (PC_trigger = '1' or reset_1x = '1') then
+            PC            <= PC_in;
+            branchPending <= '0';
          end if;
          
       end if;
@@ -646,8 +684,9 @@ begin
       
          if (ce_1x = '0') then
          
-            stall2           <= '0';
-            decodeBranchType <= BRANCH_OFF;
+            stall2                 <= '0';
+            decodeBranchType       <= BRANCH_OFF;
+            decodeLastVectorWrite1 <= '0';
             
          else
          
@@ -668,7 +707,7 @@ begin
                   error_instr <= '1';
                end if;
             
-               if (fetchNew = '1') then
+               if (fetchNew = '1' and sstep_stop_fetch = '0') then
                
                   decodeNew               <= '1'; 
                   decVectorUpdate         := '1';
@@ -1638,16 +1677,24 @@ begin
    cmpNegative <= value1(31);
    cmpZero     <= '1' when (value1 = 0) else '0';
    
-   FetchAddr   <= PC                                  when (fetchNew = '0' or stall > 0) else
-                  PCnext                              when (decodeNew = '0') else
-                  value1(11 downto 0)                 when (decodeBranchType = BRANCH_ALWAYS_REG) else
-                  decodeJumpTarget(9 downto 0) & "00" when (decodeBranchType = BRANCH_JUMPIMM) else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BGEZ and (cmpZero = '1' or cmpNegative = '0'))  else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BLTZ and cmpNegative = '1')                     else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BEQ  and cmpEqual = '1')                        else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BNE  and cmpEqual = '0')                        else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BLEZ and (cmpZero = '1' or cmpNegative = '1'))  else
-                  PCnextBranch(11 downto 0)           when (decodeBranchType = BRANCH_BRANCH_BGTZ and (cmpZero = '0' and cmpNegative = '0')) else
+   branchTaken <= '1' when (decodeNew = '1' and (
+                     (decodeBranchType = BRANCH_ALWAYS_REG) or
+                     (decodeBranchType = BRANCH_JUMPIMM) or
+                     (decodeBranchType = BRANCH_BRANCH_BGEZ and (cmpZero = '1' or cmpNegative = '0')) or
+                     (decodeBranchType = BRANCH_BRANCH_BLTZ and cmpNegative = '1') or
+                     (decodeBranchType = BRANCH_BRANCH_BEQ  and cmpEqual = '1') or
+                     (decodeBranchType = BRANCH_BRANCH_BNE  and cmpEqual = '0') or
+                     (decodeBranchType = BRANCH_BRANCH_BLEZ and (cmpZero = '1' or cmpNegative = '1')) or
+                     (decodeBranchType = BRANCH_BRANCH_BGTZ and (cmpZero = '0' and cmpNegative = '0'))
+                  )) else '0';
+
+   branchTargetNext <= value1(11 downto 0)                 when (decodeBranchType = BRANCH_ALWAYS_REG) else
+                       decodeJumpTarget(9 downto 0) & "00" when (decodeBranchType = BRANCH_JUMPIMM) else
+                       PCnextBranch(11 downto 0);
+
+   FetchAddr   <= PC               when (fetchNew = '0' or stall > 0 or sstep_stop_fetch = '1') else
+                  branchTarget     when (branchPending = '1') else
+                  branchTargetNext when (branchTaken = '1') else
                   PCnext;     
   
    ---------------------- MFC2 muxing ------------------
