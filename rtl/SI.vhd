@@ -79,7 +79,8 @@ architecture arch of SI is
    signal nextDMAisRead          : std_logic := '0';
    signal nextDMATime            : integer range 0 to 2047 := 0;
    signal pifIndex               : unsigned(5 downto 0) := (others => '0');
-   signal dataLatch              : std_logic_vector(63 downto 0) := (others => '0');
+   signal dataLatch              : std_logic_vector(31 downto 0) := (others => '0');
+   signal wordHigh               : std_logic := '0';
    signal piframCheck            : unsigned(10 downto 0) := (others => '0');
 
 begin 
@@ -87,9 +88,9 @@ begin
    irq_out <= SI_STATUS_IRQ;
    
    rdram_burstcount <= 10x"01";
-   rdram_writeMask  <= x"FF";
 
    process (clk1x)
+      variable wordAddr : unsigned(27 downto 0);
    begin
       if rising_edge(clk1x) then
       
@@ -115,6 +116,7 @@ begin
             SIPIF_writeEna          <= '0';
             SIPIF_writeProc         <= '0';
             SIPIF_readProc          <= '0';
+            rdram_writeMask         <= (others => '0');
             
          elsif (ce = '1') then
          
@@ -149,7 +151,7 @@ begin
                bus_done <= '1';
                
                case (bus_addr(19 downto 2) & "00") is
-                  when x"00000" => SI_DRAM_ADDR <= unsigned(bus_dataWrite(23 downto 3)) & "000";
+                  when x"00000" => SI_DRAM_ADDR <= unsigned(bus_dataWrite(23 downto 2)) & "00";
                   when x"00004" => 
                      SI_PIF_ADDR_RD64B  <= unsigned(bus_dataWrite(31 downto 1)) & '0';
                      SI_STATUS_DMA_busy <= '1';
@@ -198,7 +200,13 @@ begin
                when READ_FROMPIF =>
                   state         <= READ_WAIT1;
                   SIPIF_addr    <= pifIndex;
-                  rdram_address <= (x"0" & SI_DRAM_ADDR(23 downto 0)) + (pifIndex(5 downto 3) & "000");
+                  wordAddr      := (x"0" & SI_DRAM_ADDR(23 downto 0)) + (pifIndex(5 downto 2) & "00");
+                  rdram_address <= wordAddr(27 downto 3) & "000";
+                  if (wordAddr(2) = '1') then
+                     rdram_writeMask <= x"F0";
+                  else
+                     rdram_writeMask <= x"0F";
+                  end if;
                   nextDMATime   <= 2047;
                   
                when READ_WAIT1 =>
@@ -209,26 +217,27 @@ begin
 
                when READ_DATACCU =>
                   if (piframCheck < 16#7C0#) then
-                     rdram_dataWrite <= x"00" & rdram_dataWrite(63 downto 8);
+                     dataLatch <= x"00" & dataLatch(31 downto 8);
                   else
-                     rdram_dataWrite <= SIPIF_readData & rdram_dataWrite(63 downto 8);
+                     dataLatch <= SIPIF_readData & dataLatch(31 downto 8);
                   end if;
                   pifIndex        <= pifIndex + 1;
                   piframCheck     <= piframCheck + 1;
-                  if (pifIndex(2 downto 0) = "111") then
+                  if (pifIndex(1 downto 0) = "11") then
                      state <= READ_WRITERDRAM;
                   else
-                     state        <= READ_FROMPIF;
+                     state <= READ_FROMPIF;
                   end if;
                   
                when READ_WRITERDRAM =>
                   state            <= READ_WAITRDRAM;
                   rdram_request    <= '1';
                   rdram_rnw        <= '0';
+                  rdram_dataWrite  <= dataLatch & dataLatch;
                   
                when READ_WAITRDRAM =>  
                   if (rdram_done = '1') then
-                     if (pifIndex(5 downto 3) = "000") then
+                     if (pifIndex(5 downto 2) = "0000") then
                         state         <= WAITDONE;
                         SIPIF_ramreq  <= '0';
                      else
@@ -241,12 +250,18 @@ begin
                   state            <= WRITE_WAITRDRAM;
                   rdram_request    <= '1';
                   rdram_rnw        <= '1';
-                  rdram_address    <= (x"0" & SI_DRAM_ADDR(23 downto 0)) + (pifIndex(5 downto 3) & "000");
+                  wordAddr         := (x"0" & SI_DRAM_ADDR(23 downto 0)) + (pifIndex(5 downto 2) & "00");
+                  rdram_address    <= wordAddr(27 downto 3) & "000";
+                  wordHigh         <= wordAddr(2);
                   
                when WRITE_WAITRDRAM =>
                   if (rdram_done = '1') then
-                     state     <= WRITE_TOPIF;
-                     dataLatch <= rdram_dataRead;
+                     state <= WRITE_TOPIF;
+                     if (wordHigh = '1') then
+                        dataLatch <= rdram_dataRead(63 downto 32);
+                     else
+                        dataLatch <= rdram_dataRead(31 downto 0);
+                     end if;
                   end if;
                   
                when WRITE_TOPIF =>
@@ -256,11 +271,11 @@ begin
                      end if;
                      SIPIF_addr      <= pifIndex;
                      SIPIF_writeData <= dataLatch(7 downto 0);
-                     dataLatch       <= x"00" & dataLatch(63 downto 8);
+                     dataLatch       <= x"00" & dataLatch(31 downto 8);
                      pifIndex        <= pifIndex + 1;
                      piframCheck     <= piframCheck + 1;
-                     if (pifIndex(2 downto 0) = "111") then
-                        if (pifIndex(5 downto 3) = "111") then
+                     if (pifIndex(1 downto 0) = "11") then
+                        if (pifIndex(5 downto 2) = "1111") then
                            state           <= WRITE_WAITPIFPROC;
                            SIPIF_ramreq    <= '0';
                            SIPIF_writeProc <= '1';

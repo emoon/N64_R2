@@ -193,6 +193,7 @@ architecture arch of pif is
    signal SIPIF_read_latched        : std_logic := '0';
    signal pifreadmode               : std_logic := '0';
    signal pifProcMode               : std_logic := '0';
+   signal joybus_fresh              : std_logic := '0';
    
    signal cic_input_first           : std_logic := '0';
    signal cic_input_ena             : std_logic := '0';
@@ -439,6 +440,7 @@ begin
             SIPIF_ramgrant       <= '0';
             SIPIF_write_latched  <= '0';
             SIPIF_read_latched   <= '0';
+            joybus_fresh         <= '0';
             
             if (loading_savestate = '1') then
                state          <= IDLE;
@@ -565,6 +567,7 @@ begin
                      bus_write_ram <= '0';
                      bus_done      <= '1';
                      pifram_wren   <= '1';
+                     joybus_fresh  <= '0';
                      if (bus_addr(5 downto 2) = x"F") then
                         state         <= WRITECOMMAND;
                         ram_address_b <= 6x"3F";
@@ -612,48 +615,57 @@ begin
                   SIPIF_read_latched  <= '0';
                   
                when EVALWRITE =>
-                  state     <= CHECKDONE;
-                  
-                  if (unsigned(ram_q_b) > 1) then
-                     if (ram_q_b(2) = '1') then -- unknown
-                        report "unimplemented PIF unknown command 2" severity warning;
-                        state         <= WRITEBACKCOMMAND;
-                        ram_wren_b    <= '1';
-                        ram_data_b    <= ram_q_b;
-                        ram_data_b(2) <= '0';
-                        
-                     elsif (ram_q_b(3) = '1') then -- will lock up if not done
-                        state         <= WRITEBACKCOMMAND;
-                        ram_wren_b    <= '1';
-                        ram_data_b    <= ram_q_b;
-                        ram_data_b(3) <= '0';
-                        
-                     elsif (ram_q_b(4) = '1') then -- PIFROM locked
-                        state         <= WRITEBACKCOMMAND;
-                        ram_wren_b    <= '1';
-                        ram_data_b    <= ram_q_b;
-                        ram_data_b(4) <= '0';
-                        pifrom_locked <= '1';
-                        
-                     elsif (ram_q_b(5) = '1') then -- init
-                        state         <= WRITEBACKCOMMAND;
-                        ram_wren_b    <= '1';
-                        ram_data_b    <= ram_q_b;
-                        ram_data_b(5) <= '0';
-                        ram_data_b(7) <= '1';
-                        
-                     elsif (ram_q_b(6) = '1') then -- clear pif ram
-                        state         <= CLEARRAM;
-                        ram_address_b <= (others => '0');
-                        ram_data_b    <= (others => '0');
-                        ram_wren_b    <= '1';
-                     end if;
+                  state        <= CHECKDONE;
+                  joybus_fresh <= '0';
+
+                  if (ram_q_b(2) = '1') then -- unknown
+                     report "unimplemented PIF unknown command 2" severity warning;
+                     state         <= WRITEBACKCOMMAND;
+                     ram_wren_b    <= '1';
+                     ram_data_b    <= ram_q_b;
+                     ram_data_b(2) <= '0';
+
+                  elsif (ram_q_b(3) = '1') then -- will lock up if not done
+                     state         <= WRITEBACKCOMMAND;
+                     ram_wren_b    <= '1';
+                     ram_data_b    <= ram_q_b;
+                     ram_data_b(3) <= '0';
+
+                  elsif (ram_q_b(4) = '1') then -- PIFROM locked
+                     state         <= WRITEBACKCOMMAND;
+                     ram_wren_b    <= '1';
+                     ram_data_b    <= ram_q_b;
+                     ram_data_b(4) <= '0';
+                     pifrom_locked <= '1';
+
+                  elsif (ram_q_b(5) = '1') then -- init
+                     state         <= WRITEBACKCOMMAND;
+                     ram_wren_b    <= '1';
+                     ram_data_b    <= ram_q_b;
+                     ram_data_b(5) <= '0';
+                     ram_data_b(7) <= '1';
+
+                  elsif (ram_q_b(6) = '1') then -- clear pif ram
+                     state         <= CLEARRAM;
+                     ram_address_b <= (others => '0');
+                     ram_data_b    <= (others => '0');
+                     ram_wren_b    <= '1';
+
+                  elsif (ram_q_b(0) = '1') then -- joybus execute
+                     state         <= EXTCOMM_FETCHNEXT;
+                     slowcnt       <= 13600;
+                     EXT_channel   <= (others => '0');
+                     EXT_index     <= (others => '0');
+                     ram_wren_b    <= '1';
+                     ram_data_b    <= ram_q_b;
+                     ram_data_b(0) <= '0';
+                     joybus_fresh  <= '1';
                   end if;
-                  
+
                when EVALREAD =>
                   state   <= CHECKDONE;
-                  slowcnt <= 13600;
                   if (ram_q_b(1) = '1') then -- CIC-NUS-6105 challenge/response
+                     joybus_fresh <= '0';
                      if (CICTYPE = CIC_TYPE_6105 or CICTYPE = CIC_TYPE_7105) then
                         state      <= CIC_FIRST1;
                      else
@@ -662,7 +674,10 @@ begin
                      ram_wren_b    <= '1';
                      ram_data_b    <= ram_q_b;
                      ram_data_b(1) <= '0';
+                  elsif (joybus_fresh = '1') then
+                     joybus_fresh <= '0';
                   else
+                     slowcnt       <= 13600;
                      state         <= EXTCOMM_FETCHNEXT;
                      EXT_channel   <= (others => '0');
                      EXT_index     <= (others => '0');
@@ -776,11 +791,6 @@ begin
                   if (EXT_index = 63 or ram_q_b = x"FE") then
                      state     <= CHECKDONE;
                      EXT_index <= (others => '0');
-                     if (pifreadmode = '0') then
-                        ram_wren_b    <= '1';
-                        ram_address_b <= 6x"3F";
-                        ram_data_b    <= (others => '0');
-                     end if;
                   elsif (ram_q_b = x"00") then
                      state         <= EXTCOMM_FETCHNEXT;
                      EXT_channel   <= EXT_channel + 1;
@@ -802,11 +812,6 @@ begin
                when EXTCOMM_EVALRECEIVE =>
                   if (ram_q_b = x"FE") then
                      state <= CHECKDONE;
-                     if (pifreadmode = '0') then
-                        ram_wren_b    <= '1';
-                        ram_address_b <= 6x"3F";
-                        ram_data_b    <= (others => '0');
-                     end if;
                   else
                      EXT_receive   <= unsigned(ram_q_b(5 downto 0));
                      state         <= EXTCOMM_RECEIVETYPE;
