@@ -170,8 +170,7 @@ architecture arch of cpu_cop0 is
    signal COP0_20_XCONTEXT_Region         : unsigned(1 downto 0) := (others => '0');
    signal COP0_20_XCONTEXT_BadVPN         : unsigned(26 downto 0) := (others => '0');
    signal COP0_26_PARITYERROR             : unsigned(7 downto 0) := (others => '0');  
-   signal COP0_28_TAGLO_primaryCacheState : unsigned(1 downto 0) := (others => '0');     
-   signal COP0_28_TAGLO_physicalAddress   : unsigned(19 downto 0) := (others => '0');     
+   signal COP0_28_TAGLO                   : unsigned(31 downto 0) := (others => '0');
    signal COP0_30_EPCERROR                : unsigned(63 downto 0) := (others => '0'); 
       
    signal COP0_LATCH                      : unsigned(63 downto 0) := (others => '0');   
@@ -336,9 +335,9 @@ begin
    privilegeMode <= COP0_12_SR_privilegeMode;
    bit64region   <= bit64mode;
    
-   TagLo_Valid   <= COP0_28_TAGLO_primaryCacheState(1);
-   TagLo_Dirty   <= COP0_28_TAGLO_primaryCacheState(0);
-   TagLo_Addr    <= COP0_28_TAGLO_physicalAddress;
+   TagLo_Valid   <= COP0_28_TAGLO(7);
+   TagLo_Dirty   <= COP0_28_TAGLO(6);
+   TagLo_Addr    <= COP0_28_TAGLO(27 downto 8);
    
    process (all)
    begin
@@ -454,9 +453,7 @@ begin
 
          when 27 => readValue <= (others => '0');
 
-         when 28 =>
-            readValue(7 downto 6)  <= COP0_28_TAGLO_primaryCacheState;
-            readValue(27 downto 8) <= COP0_28_TAGLO_physicalAddress;
+         when 28 => readValue(31 downto 0) <= COP0_28_TAGLO;
             
          when 29 => readValue <= (others => '0');
          
@@ -596,8 +593,7 @@ begin
             COP0_20_XCONTEXT_Region         <= (others => '0');
             COP0_20_XCONTEXT_BadVPN         <= (others => '0');
             COP0_26_PARITYERROR             <= (others => '0');  
-            COP0_28_TAGLO_primaryCacheState <= (others => '0');     
-            COP0_28_TAGLO_physicalAddress   <= (others => '0');     
+            COP0_28_TAGLO                   <= (others => '0');
             COP0_30_EPCERROR                <= (others => '0'); 
             
             COP0_LATCH                      <= (others => '0'); 
@@ -777,9 +773,7 @@ begin
                         when 20 => COP0_20_XCONTEXT_PTE <= writeValue(63 downto 33);
                         when 26 => COP0_26_PARITYERROR <= writeValue(7 downto 0);
                         
-                        when 28 =>
-                           COP0_28_TAGLO_primaryCacheState <= writeValue(7 downto 6);
-                           COP0_28_TAGLO_physicalAddress   <= writeValue(27 downto 8);
+                        when 28 => COP0_28_TAGLO <= writeValue(31 downto 0);
                            
                         when 30 => COP0_30_EPCERROR <= writeValue;
                      
@@ -814,8 +808,9 @@ begin
             end if; -- stall
             
             if (writeDatacacheTagEna = '1') then
-               COP0_28_TAGLO_primaryCacheState <= writeDatacacheTagValue(21 downto 20);
-               COP0_28_TAGLO_physicalAddress   <= writeDatacacheTagValue(19 downto 0);
+               COP0_28_TAGLO              <= (others => '0');
+               COP0_28_TAGLO(7 downto 6)  <= writeDatacacheTagValue(21 downto 20);
+               COP0_28_TAGLO(27 downto 8) <= writeDatacacheTagValue(19 downto 0);
             end if;
 
             -- new exception
@@ -1416,8 +1411,7 @@ begin
    
    cop0_export(26)(7 downto 0)   <= COP0_26_PARITYERROR;       
    
-   cop0_export(28)(7 downto 6)   <= COP0_28_TAGLO_primaryCacheState;
-   cop0_export(28)(27 downto 8)  <= COP0_28_TAGLO_physicalAddress;
+   cop0_export(28)(31 downto 0)  <= COP0_28_TAGLO;
    
    cop0_export(30)               <= COP0_30_EPCERROR;
    -- synthesis translate_on

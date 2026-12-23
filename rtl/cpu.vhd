@@ -492,7 +492,6 @@ architecture arch of cpu is
    signal EXEBranchTaken               : std_logic := '0';
    signal EXEMemWriteData              : unsigned(63 downto 0) := (others => '0');
    signal EXEMemWriteMask              : std_logic_vector(7 downto 0) := (others => '0');
-   signal EXECOP0WriteValue            : unsigned(63 downto 0) := (others => '0');
    signal EXECacheAddr                 : unsigned(31 downto 0);
    signal EXEExceptionMem              : std_logic;
    signal EXETLBMapped                 : std_logic;
@@ -2251,9 +2250,6 @@ begin
    ---------------------- COP ------------------                  
    FPU_command_ena      <= decodeFPUCommandEnable  when (exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
    FPU_TransferEna      <= decodeFPUTransferEnable when (exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
-                     
-   EXECOP0WriteValue    <= unsigned(resize(signed(value2(31 downto 0)), 64)) when (decodeCOP64 = '0') else
-                           value2;
 
    -- region check
    -- we optimize the 64bit region to use only the base address for timing purposes. 
@@ -2572,7 +2568,8 @@ begin
                   executeMemAddress <= "000" & calcMemAddr(28 downto 0);
                end if;
                
-               executeCOP0WriteValue   <= EXECOP0WriteValue; 
+               -- VR4300i MTC0 transfers the full 64-bit GPR without 32-bit sign-extension
+               executeCOP0WriteValue   <= value2;
 
                executeBranchdelaySlot  <= EXEBranchdelaySlot;                
             
