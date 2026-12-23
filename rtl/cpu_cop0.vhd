@@ -179,6 +179,8 @@ architecture arch of cpu_cop0 is
    signal bit64mode                       : std_logic := '0';
    signal tlbMiss1                        : std_logic := '0';
    signal tlbMiss3                        : std_logic := '0';
+   signal exceptionEXL                    : std_logic := '0';
+   signal exceptionStage1EXL              : std_logic := '0';
    
    signal nextEPC_1                       : unsigned(63 downto 0) := (others => '0');
    signal isDelaySlot_1                   : std_logic := '0';
@@ -470,6 +472,7 @@ begin
       variable nextEPC     : unsigned(63 downto 0);
       variable excAddr     : unsigned(63 downto 0);   
       variable excAddrWE   : std_logic;   
+      variable tlbRefill   : std_logic;
    begin
       if (rising_edge(clk93)) then
       
@@ -487,9 +490,17 @@ begin
             eretPC <= COP0_14_EPC;
          end if;
          
+         tlbRefill := '0';
+         if (not (ce = '1' and stall = 0)) then
+            if ((exception = '1' and tlbMiss3 = '1' and exceptionEXL = '0') or
+                (exception = '0' and exceptionStage1 = '1' and tlbMiss1 = '1' and exceptionStage1EXL = '0')) then
+               tlbRefill := '1';
+            end if;
+         end if;
+
          if (COP0_12_SR_vectorLocation = '1') then
          
-            if (COP0_12_SR_errorLevel = '0' and ((exception = '1' and tlbMiss3 = '1') or (exception = '0' and exceptionStage1 = '1' and tlbMiss1 = '1'))) then
+            if (tlbRefill = '1') then
                if (bit64mode = '1') then
                   exceptionPC(31 downto 0) <= x"BFC00280";
                else
@@ -501,7 +512,7 @@ begin
             
          else
             
-            if (COP0_12_SR_errorLevel = '0' and ((exception = '1' and tlbMiss3 = '1') or (exception = '0' and exceptionStage1 = '1' and tlbMiss1 = '1'))) then
+            if (tlbRefill = '1') then
                if (bit64mode = '1') then
                   exceptionPC(31 downto 0) <= x"80000080";
                else
@@ -512,11 +523,7 @@ begin
             end if;
             
          end if;
-         if (bit64mode = '1') then
-            exceptionPC(63 downto 32) <= (others => '1');
-         else
-            exceptionPC(63 downto 32) <= (others => '0');
-         end if;
+         exceptionPC(63 downto 32) <= (others => '1');
          
          --if (COP0_12_SR_interruptEnable = '1' or COP0_12_SR_exceptionLevel = '1') then    
          --   irq_offCount <= (others => '0');
@@ -607,6 +614,10 @@ begin
             TLB_Data_fetchReq_saved         <= '0';
             tlbMiss1                        <= '0';
             tlbMiss3                        <= '0';
+            exception                       <= '0';
+            exceptionStage1                 <= '0';
+            exceptionEXL                    <= '0';
+            exceptionStage1EXL              <= '0';
             
          elsif (ce = '1') then
          
@@ -663,8 +674,10 @@ begin
             -- CPU access
             if (exception = '1') then
          
-               COP0_14_EPC               <= nextEPC_1;
-               COP0_13_CAUSE_branchDelay <= isDelaySlot_1;
+               if (exceptionEXL = '0') then
+                  COP0_14_EPC               <= nextEPC_1;
+                  COP0_13_CAUSE_branchDelay <= isDelaySlot_1;
+               end if;
                
                case (COP0_13_CAUSE_exceptionCode(3 downto 0)) is
                   when x"4" | x"5" | x"9" | x"A" | x"C"  => error_exception <= '1';
@@ -821,11 +834,13 @@ begin
                if (exception = '0' and exceptionStage1 = '1') then
                   COP0_13_CAUSE_coprocessorError <= "00";
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
-                  COP0_14_EPC                  <= TLB_Instr_fetchAddrIn;
-                  COP0_13_CAUSE_branchDelay    <= '0';
-                  if (nextDelaySlot = '1') then
-                     COP0_14_EPC               <= TLB_Instr_fetchAddrIn - 4;
-                     COP0_13_CAUSE_branchDelay <= '1';
+                  if (exceptionStage1EXL = '0') then
+                     COP0_14_EPC                  <= TLB_Instr_fetchAddrIn;
+                     COP0_13_CAUSE_branchDelay    <= '0';
+                     if (nextDelaySlot = '1') then
+                        COP0_14_EPC               <= TLB_Instr_fetchAddrIn - 4;
+                        COP0_13_CAUSE_branchDelay <= '1';
+                     end if;
                   end if;
                end if;
             end if;
@@ -833,6 +848,11 @@ begin
             if (TLB_ExcInstrRead = '1') then
                exceptionStage1            <= '1';
                tlbMiss1                   <= TLB_ExcInstrMiss;
+               if (executeNew = '1' and eret = '1' and exception = '0' and COP0_12_SR_errorLevel = '0') then
+                  exceptionStage1EXL      <= '0';
+               else
+                  exceptionStage1EXL      <= COP0_12_SR_exceptionLevel;
+               end if;
                COP0_12_SR_exceptionLevel  <= '1';
             end if;
             
@@ -844,6 +864,11 @@ begin
                   if (decode_irq = '1' or exceptionFPU = '1' or exception3 = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
                   
                      exception <= '1';
+                     if (exceptionStage1 = '1') then
+                        exceptionEXL <= exceptionStage1EXL;
+                     else
+                        exceptionEXL <= COP0_12_SR_exceptionLevel;
+                     end if;
                      COP0_12_SR_exceptionLevel   <= '1';
                      COP0_13_CAUSE_coprocessorError <= "00";
                      if (decode_irq = '1') then
