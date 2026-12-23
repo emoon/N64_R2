@@ -3,8 +3,6 @@ use IEEE.std_logic_1164.all;
 use IEEE.numeric_std.all; 
 use STD.textio.all;
 
-library mem;
-
 entity AI is
    port 
    (
@@ -55,8 +53,8 @@ architecture arch of AI is
    signal AI_DRAM_ADDR        : unsigned(23 downto 0) := (others => '0'); -- 0x04500000 (W): [23:0] starting RDRAM address (8B-aligned)
    signal AI_LEN              : unsigned(17 downto 0) := (others => '0'); -- 0x04500004 (RW) : [14:0] transfer length(v1.0) - Bottom 3 bits are ignored [17:0] transfer length(v2.0) - Bottom 3 bits are ignored
    signal AI_CONTROL_DMAON    : std_logic := '0';                         -- 0x04500008 (W): [0] DMA enable - if LSB == 1, DMA is enabled
-   signal AI_DACRATE          : unsigned(13 downto 0) := (others => '0'); -- 0x04500010 (W): [13:0] dac rate      -vid_clock / (dperiod + 1) is the DAC sample rate      -(dperiod + 1) >= 66 * (aclockhp + 1) must be true
-   --signal AI_BITRATE          : unsigned(3 downto 0)  := (others => '0'); -- 0x04500014 (W): [3:0] bit rate (abus clock half period register - aclockhp)   -vid_clock / (2 * (aclockhp + 1)) is the DAC clock rate    -The abus clock stops if aclockhp is zero
+   signal AI_DACRATE          : unsigned(13 downto 0) := (others => '0'); -- 0x04500010 (W): [13:0] dac rate      -vid_clock / (dperiod + 1) is the DAC sample rate      -(dperiod + 1) >= 64 * (aclockhp + 1) required to shift 32-bit stereo sample
+   signal AI_BITRATE          : unsigned(3 downto 0)  := (others => '0'); -- 0x04500014 (W): [3:0] bit rate (abus clock half period register - aclockhp)   -vid_clock / (2 * (aclockhp + 1)) is the DAC clock rate
    
    signal AI_DRAM_ADDR_next   : unsigned(23 downto 0) := (others => '0');
    signal AI_LEN_next         : unsigned(17 downto 0) := (others => '0');
@@ -68,31 +66,53 @@ architecture arch of AI is
    (
       IDLE,
       NEXTDMA,
-      FETCHNEXT,
-      FETCHNEXT2
+      FETCHNEXT
    );
    signal state               : tState := IDLE;
          
-   signal dataNext            : std_logic_vector(63 downto 0);
-   signal dataValid           : std_logic := '0';
-   signal validCnt            : integer range 0 to 15 := 0;
-   
-   -- clock domain crossing
-   signal fifo_nearfull_clk1x : std_logic_vector(3 downto 0);
-   
-   signal dataValid_clkvid    : std_logic_vector(3 downto 0);
-      
-   -- clk vid signals   
+   signal dataNext            : std_logic_vector(63 downto 0) := (others => '0');
+   signal dma_pending         : std_logic := '0';
+   signal data_launch         : std_logic := '0';
+
+   -- clock domain crossing (clk1x <-> clkvid)
+   signal reset_stretch       : std_logic_vector(11 downto 0) := (others => '0');
+   signal reset_clkvid        : std_logic_vector(2 downto 0) := (others => '0');
+
+   signal data_req_clk1x      : std_logic := '0';
+   signal data_req_sync       : std_logic_vector(2 downto 0) := (others => '0');
+   signal data_ack_clkvid     : std_logic := '0';
+   signal data_ack_sync       : std_logic_vector(2 downto 0) := (others => '0');
+
+   signal cfg_dirty           : std_logic := '0';
+   signal cfg_launch          : std_logic := '0';
+   signal cfg_dacrate_hold    : unsigned(13 downto 0) := (others => '1');
+   signal cfg_bitrate_hold    : unsigned(3 downto 0)  := (others => '0');
+   signal cfg_req_clk1x       : std_logic := '0';
+   signal cfg_req_sync        : std_logic_vector(2 downto 0) := (others => '0');
+   signal cfg_ack_clkvid      : std_logic := '0';
+   signal cfg_ack_sync        : std_logic_vector(2 downto 0) := (others => '0');
+
+   -- clkvid signals
+   signal dacrate_clkvid      : unsigned(13 downto 0) := (others => '1');
+   signal bitrate_clkvid      : unsigned(3 downto 0)  := (others => '0');
    signal waittime            : unsigned(14 downto 0) := (others => '0');
-   signal fifo_next           : std_logic := '0';
    signal soundFifoTimeout    : integer range 0 to 2047 := 0;
-         
-   signal fifo_Din            : std_logic_vector(31 downto 0);
-   signal fifo_wr             : std_logic := '0';
-   signal fifo_nearfull       : std_logic;
-   signal fifo_Dout           : std_logic_vector(31 downto 0);
-   signal fifo_Rd             : std_logic := '0';
-   signal fifo_Empty          : std_logic;
+   signal sample_buf0         : std_logic_vector(31 downto 0) := (others => '0');
+   signal sample_buf1         : std_logic_vector(31 downto 0) := (others => '0');
+   signal sample_buf2         : std_logic_vector(31 downto 0) := (others => '0');
+   signal sample_buf3         : std_logic_vector(31 downto 0) := (others => '0');
+   signal sample_count        : integer range 0 to 4 := 0;
+
+   attribute altera_attribute : string;
+   attribute altera_attribute of reset_clkvid  : signal is "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS";
+   attribute altera_attribute of data_req_sync : signal is "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS";
+   attribute altera_attribute of data_ack_sync : signal is "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS";
+   attribute altera_attribute of cfg_req_sync  : signal is "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS";
+   attribute altera_attribute of cfg_ack_sync  : signal is "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS";
+   attribute altera_attribute of arch : architecture is
+      "-name SDC_STATEMENT ""set_data_delay -from [get_registers -nowarn {*cfg_dacrate_hold[*]}] -to [get_registers -nowarn {*dacrate_clkvid[*]}] -get_value_from_clock_period dst_clock_period -value_multiplier 0.8"";" &
+      "-name SDC_STATEMENT ""set_data_delay -from [get_registers -nowarn {*cfg_bitrate_hold[*]}] -to [get_registers -nowarn {*bitrate_clkvid[*]}] -get_value_from_clock_period dst_clock_period -value_multiplier 0.8"";" &
+      "-name SDC_STATEMENT ""set_data_delay -from [get_registers -nowarn {*dataNext[*]}] -to [get_registers -nowarn {*sample_buf0[*] *sample_buf1[*] *sample_buf2[*] *sample_buf3[*]}] -get_value_from_clock_period dst_clock_period -value_multiplier 0.8""";
    
    -- savestates
    type t_ssarray is array(0 to 3) of std_logic_vector(63 downto 0);
@@ -113,7 +133,11 @@ begin
       
          rdram_request <= '0';
          
-         fifo_nearfull_clk1x <= fifo_nearfull_clk1x(2 downto 0) & fifo_nearfull;
+         data_ack_sync <= data_ack_sync(1 downto 0) & data_ack_clkvid;
+         cfg_ack_sync  <= cfg_ack_sync(1 downto 0) & cfg_ack_clkvid;
+         if (reset_stretch /= x"000") then
+            reset_stretch <= '0' & reset_stretch(11 downto 1);
+         end if;
       
          if (reset = '1') then
             
@@ -126,7 +150,7 @@ begin
             AI_LEN               <= unsigned(ss_in(0)(41 downto 27)) & "000"; -- (others => '0');
             AI_CONTROL_DMAON     <= ss_in(1)(42);                     -- '0';
             AI_DACRATE           <= unsigned(ss_in(0)(55 downto 42)); -- (others => '1');
-            --AI_BITRATE           <= unsigned(ss_in(0)(59 downto 56)); -- (others => '0');
+            AI_BITRATE           <= unsigned(ss_in(0)(59 downto 56)); -- (others => '0');
                
             AI_DRAM_ADDR_next    <= unsigned(ss_in(1)(23 downto 0)); -- (others => '0');
             AI_LEN_next          <= unsigned(ss_in(1)(41 downto 27)) & "000"; -- (others => '0');
@@ -135,7 +159,13 @@ begin
             fillcount            <= to_integer(unsigned(ss_in(1)(45 downto 44))); -- 0 
             state                <= IDLE;
             
-            dataValid            <= '0';
+            dma_pending          <= '0';
+            data_launch          <= '0';
+            reset_stretch        <= (others => '1');
+            data_req_clk1x       <= '0';
+            cfg_req_clk1x        <= '0';
+            cfg_launch           <= '0';
+            cfg_dirty            <= '1';
             
          elsif (ce = '1') then
          
@@ -149,8 +179,20 @@ begin
                bus_write_latch <= '1';
             end if;
             
-            if (validCnt > 0) then
-               validCnt <= validCnt - 1;
+            -- Toggle req 1 clk1x cycle after payload registers latch for extra CDC setup margin
+            if (cfg_launch = '1') then
+               cfg_req_clk1x <= not cfg_req_clk1x;
+               cfg_launch    <= '0';
+            elsif (cfg_dirty = '1' and reset_stretch = x"000" and cfg_req_clk1x = cfg_ack_sync(2)) then
+               cfg_dacrate_hold <= AI_DACRATE;
+               cfg_bitrate_hold <= AI_BITRATE;
+               cfg_launch       <= '1';
+               cfg_dirty        <= '0';
+            end if;
+
+            if (data_launch = '1') then
+               data_req_clk1x <= not data_req_clk1x;
+               data_launch    <= '0';
             end if;
 
             case (state) is
@@ -194,21 +236,44 @@ begin
                         
                         when x"00008" => AI_CONTROL_DMAON <= bus_dataWrite(0);
                         when x"0000C" => irq_out <= '0';
-                        when x"00010" => AI_DACRATE <= unsigned(bus_dataWrite(13 downto 0));
-                        --when x"00014" => AI_BITRATE <= unsigned(bus_dataWrite(3 downto 0));
+                        when x"00010" =>
+                           AI_DACRATE <= unsigned(bus_dataWrite(13 downto 0));
+                           cfg_dirty  <= '1';
+                        when x"00014" =>
+                           AI_BITRATE <= unsigned(bus_dataWrite(3 downto 0));
+                           cfg_dirty  <= '1';
                         
                         when others   => null;                  
                      end case;
                      
-                  elsif (fifo_nearfull_clk1x(3) = '0' and fillcount > 0 and DISABLE_AI = '0') then
+                  elsif (dma_pending = '1') then
+                     -- Retire the 8-byte burst once clkvid accepts it into the 2-burst sample buffer
+                     if (data_launch = '0' and data_ack_sync(2) = data_req_clk1x) then
+                        dma_pending <= '0';
+
+                        AI_DRAM_ADDR(12 downto 0) <= AI_DRAM_ADDR(12 downto 0) + 8;
+                        carry <= '0';
+                        if (AI_DRAM_ADDR(12 downto 3) = 10x"3FF") then
+                           carry <= '1';
+                        end if;
+
+                        AI_LEN <= AI_LEN - 8;
+                        if (AI_LEN = 8) then
+                           state <= NEXTDMA;
+                        end if;
+                     end if;
+
+                  elsif (fillcount > 0 and DISABLE_AI = '0' and reset_stretch = x"000") then
                   
                      if (AI_LEN > 0 and AI_CONTROL_DMAON = '1') then
-                        state         <= FETCHNEXT;
-                        rdram_request <= '1';
-                        if (carry = '1') then
-                           carry        <= '0';
-                           AI_DRAM_ADDR <= AI_DRAM_ADDR + 16#2000#;
-                        end if;                           
+                        if (data_ack_sync(2) = data_req_clk1x and cfg_dirty = '0' and cfg_launch = '0' and cfg_req_clk1x = cfg_ack_sync(2)) then
+                           state         <= FETCHNEXT;
+                           rdram_request <= '1';
+                           if (carry = '1') then
+                              carry        <= '0';
+                              AI_DRAM_ADDR <= AI_DRAM_ADDR + 16#2000#;
+                           end if;
+                        end if;
                      elsif (AI_LEN = 0) then
                         state <= NEXTDMA;
                      end if;
@@ -226,30 +291,10 @@ begin
                   
                when FETCHNEXT =>
                   if (rdram_done = '1') then
-                     state     <= FETCHNEXT2;
-                     dataNext  <= rdram_dataRead;
-                     validCnt  <= 15;
-                  end if;
-                  
-               when FETCHNEXT2 => 
-                  if (validCnt = 12) then -- delay valid for some cycles, so dataNext is stable and doesn't need CDC                  
-                     dataValid <= '1';
-                  end if;
-                  if (validCnt = 0) then
-                     dataValid <= '0';
-                  
-                     AI_DRAM_ADDR(12 downto 0) <= AI_DRAM_ADDR(12 downto 0) + 8;
-                     carry <= '0';
-                     if (AI_DRAM_ADDR(12 downto 3) = 10x"3FF") then
-                        carry <= '1';
-                     end if;                     
-                     
-                     AI_LEN <= AI_LEN - 8;
-                     if (AI_LEN = 8) then
-                        state <= NEXTDMA;
-                     else
-                        state <= IDLE;
-                     end if;
+                     dataNext    <= rdram_dataRead;
+                     data_launch <= '1';
+                     dma_pending <= '1';
+                     state       <= IDLE;
                   end if;
                   
             end case;
@@ -257,100 +302,140 @@ begin
          end if;
       end if;
    end process;
-   
-   
+
+
    process (clkvid)
-      variable soundSignedL : signed(15 downto 0);
-      variable soundSignedR : signed(15 downto 0);
+      variable soundSignedL       : signed(15 downto 0);
+      variable soundSignedR       : signed(15 downto 0);
+      variable eff_dacrate        : unsigned(13 downto 0);
+      variable dacrate_period     : unsigned(14 downto 0);
+      variable bitrate_min_period : unsigned(14 downto 0);
+      variable bitrate_ok         : boolean;
+      variable v_buf0             : std_logic_vector(31 downto 0);
+      variable v_buf1             : std_logic_vector(31 downto 0);
+      variable v_buf2             : std_logic_vector(31 downto 0);
+      variable v_buf3             : std_logic_vector(31 downto 0);
+      variable v_cnt              : integer range 0 to 4;
    begin
       if rising_edge(clkvid) then
-      
-         fifo_wr   <= '0';
-         fifo_rd   <= '0';
-         fifo_next <= '0';
-      
-         dataValid_clkvid <= dataValid_clkvid(2 downto 0) & dataValid;
-         
-         -- fifo fill
-         if (dataValid_clkvid(3) = '0' and dataValid_clkvid(2) = '1') then
-            fifo_wr   <= '1';
-            fifo_Din  <= dataNext(31 downto 0);
-            fifo_next <= '1';
-         end if;
-         
-         if (fifo_next = '1') then
-            fifo_wr   <= '1';
-            fifo_Din  <= dataNext(63 downto 32);
-         end if;
-         
-         -- timing for readout
-         waittime <= waittime - 1;
-         if (waittime = 0) then
-         
-            waittime <= resize(AI_DACRATE, waittime'length) + 1; -- no clock domain crossing, should not change while playing sound
-            if (AI_DACRATE < 16#200#) then
-               waittime <= 15x"200"; 
+
+         reset_clkvid  <= reset_clkvid(1 downto 0) & reset_stretch(0);
+         data_req_sync <= data_req_sync(1 downto 0) & data_req_clk1x;
+         cfg_req_sync  <= cfg_req_sync(1 downto 0) & cfg_req_clk1x;
+
+         if (reset_clkvid(2) = '1') then
+            dacrate_clkvid   <= (others => '1');
+            bitrate_clkvid   <= (others => '0');
+            waittime         <= (others => '0');
+            soundFifoTimeout <= 0;
+            sample_buf0      <= (others => '0');
+            sample_buf1      <= (others => '0');
+            sample_buf2      <= (others => '0');
+            sample_buf3      <= (others => '0');
+            sample_count     <= 0;
+            data_ack_clkvid  <= '0';
+            cfg_ack_clkvid   <= '0';
+            sound_out_left   <= (others => '0');
+            sound_out_right  <= (others => '0');
+         else
+            v_buf0 := sample_buf0;
+            v_buf1 := sample_buf1;
+            v_buf2 := sample_buf2;
+            v_buf3 := sample_buf3;
+            v_cnt  := sample_count;
+
+            -- Receive synchronized AI_DACRATE / AI_BITRATE updates
+            if (cfg_req_sync(2) /= cfg_ack_clkvid) then
+               dacrate_clkvid <= cfg_dacrate_hold;
+               bitrate_clkvid <= cfg_bitrate_hold;
+               cfg_ack_clkvid <= cfg_req_sync(2);
             end if;
-            
-            if (fifo_Empty = '0') then
-            
-               fifo_Rd          <= '1';
-               soundFifoTimeout <= 0;
 
-               soundSignedL := signed(fifo_Dout( 7 downto  0)) & signed(fifo_Dout(15 downto  8));
-               soundSignedR := signed(fifo_Dout(23 downto 16)) & signed(fifo_Dout(31 downto 24));
-               
-               if (soundSignedL = -32768) then soundSignedL := to_signed(32767, 16); else soundSignedL := -soundSignedL; end if;
-               if (soundSignedR = -32768) then soundSignedR := to_signed(32767, 16); else soundSignedR := -soundSignedR; end if;
-               
-               sound_out_left  <= std_logic_vector(soundSignedL);
-               sound_out_right <= std_logic_vector(soundSignedR);
-
-            elsif (soundFifoTimeout < 2047) then
-               soundFifoTimeout <= soundFifoTimeout + 1;
+            -- Effective DAC rate (hardware minimum 0x84) and BITRATE serial constraint
+            if (dacrate_clkvid < 16#84#) then
+               eff_dacrate := 14x"0084";
             else
-            
-               if (signed(sound_out_left) <= -16) then 
-                  sound_out_left <= std_logic_vector(signed(sound_out_left) + 16);
-               elsif (signed(sound_out_left) >= 16) then
-                  sound_out_left <= std_logic_vector(signed(sound_out_left) - 16);
+               eff_dacrate := dacrate_clkvid;
+            end if;
+            dacrate_period     := resize(eff_dacrate, 15) + 1;
+            bitrate_min_period := shift_left(resize(bitrate_clkvid, 15) + 1, 6);
+            bitrate_ok         := (dacrate_period >= bitrate_min_period);
+
+            -- timing for readout (reloads dacrate_period per upstream commit bfda567 for PD/JFG/Conker)
+            if (waittime > dacrate_period) then
+               waittime <= dacrate_period;
+            elsif (waittime > 0) then
+               waittime <= waittime - 1;
+            else
+               waittime <= dacrate_period;
+
+               if (bitrate_ok and v_cnt > 0) then
+
+                  soundFifoTimeout <= 0;
+
+                  soundSignedL := signed(v_buf0( 7 downto  0)) & signed(v_buf0(15 downto  8));
+                  soundSignedR := signed(v_buf0(23 downto 16)) & signed(v_buf0(31 downto 24));
+
+                  if (soundSignedL = -32768) then soundSignedL := to_signed(32767, 16); else soundSignedL := -soundSignedL; end if;
+                  if (soundSignedR = -32768) then soundSignedR := to_signed(32767, 16); else soundSignedR := -soundSignedR; end if;
+
+                  sound_out_left  <= std_logic_vector(soundSignedL);
+                  sound_out_right <= std_logic_vector(soundSignedR);
+
+                  v_buf0 := v_buf1;
+                  v_buf1 := v_buf2;
+                  v_buf2 := v_buf3;
+                  v_cnt  := v_cnt - 1;
+
+               elsif (soundFifoTimeout < 2047) then
+                  soundFifoTimeout <= soundFifoTimeout + 1;
                else
-                  sound_out_left  <= (others => '0');
+
+                  if (signed(sound_out_left) <= -16) then
+                     sound_out_left <= std_logic_vector(signed(sound_out_left) + 16);
+                  elsif (signed(sound_out_left) >= 16) then
+                     sound_out_left <= std_logic_vector(signed(sound_out_left) - 16);
+                  else
+                     sound_out_left  <= (others => '0');
+                  end if;
+
+                  if (signed(sound_out_right) <= -16) then
+                     sound_out_right <= std_logic_vector(signed(sound_out_right) + 16);
+                  elsif (signed(sound_out_right) >= 16) then
+                     sound_out_right <= std_logic_vector(signed(sound_out_right) - 16);
+                  else
+                     sound_out_right  <= (others => '0');
+                  end if;
+
                end if;
-               
-               if (signed(sound_out_right) <= -16) then 
-                  sound_out_right <= std_logic_vector(signed(sound_out_right) + 16);
-               elsif (signed(sound_out_right) >= 16) then
-                  sound_out_right <= std_logic_vector(signed(sound_out_right) - 16);
-               else
-                  sound_out_right  <= (others => '0');
-               end if;
-               
-            end if;  
+            end if;
+
+            -- Accept incoming 8-byte (2 stereo sample) burst into the 2-burst sample buffer
+            if (v_cnt <= 2 and data_req_sync(2) /= data_ack_clkvid) then
+               case v_cnt is
+                  when 0 =>
+                     v_buf0 := dataNext(31 downto 0);
+                     v_buf1 := dataNext(63 downto 32);
+                  when 1 =>
+                     v_buf1 := dataNext(31 downto 0);
+                     v_buf2 := dataNext(63 downto 32);
+                  when others =>
+                     v_buf2 := dataNext(31 downto 0);
+                     v_buf3 := dataNext(63 downto 32);
+               end case;
+               v_cnt           := v_cnt + 2;
+               data_ack_clkvid <= data_req_sync(2);
+            end if;
+
+            sample_buf0  <= v_buf0;
+            sample_buf1  <= v_buf1;
+            sample_buf2  <= v_buf2;
+            sample_buf3  <= v_buf3;
+            sample_count <= v_cnt;
          end if;
-         
+
       end if;
    end process;
-   
-   iSyncFifo: entity mem.SyncFifoFallThrough
-   generic map
-   (
-      SIZE             => 8,
-      DATAWIDTH        => 32,
-      NEARFULLDISTANCE => 2
-   )
-   port map
-   ( 
-      clk      => clkvid,
-      reset    => '0',  
-      Din      => fifo_Din,     
-      Wr       => fifo_wr,      
-      Full     => open,    
-      NearFull => fifo_nearfull,
-      Dout     => fifo_Dout,    
-      Rd       => fifo_Rd,      
-      Empty    => fifo_Empty   
-   );
    
 --##############################################################
 --############################### savestates
