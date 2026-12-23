@@ -25,6 +25,8 @@ entity RDP_command is
       poly_start              : out std_logic := '0';
       poly_loading_mode       : out std_logic := '0';
       sync_full               : out std_logic := '0';  
+      pipe_active             : out std_logic := '0';
+      cmdfifo_nonempty        : out std_logic := '0';
       
       -- synthesis translate_off
       export_command_done     : out std_logic := '0'; 
@@ -131,6 +133,9 @@ begin
                      '0';
    
    CommandData <= unsigned(cmdfifo_Dout);
+
+   pipe_active      <= '1' when (state = WAITRASTER) else '0';
+   cmdfifo_nonempty <= not cmdfifo_Empty;
 
    -- synthesis translate_off
    export_command_done <=  '1' when (state = EVALCOMMAND) else '0';                 

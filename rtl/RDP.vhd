@@ -113,6 +113,9 @@ end entity;
 
 architecture arch of RDP is
 
+   constant CIC_TYPE_6105           : std_logic_vector(3 downto 0) := "0110";
+   constant CIC_TYPE_7105           : std_logic_vector(3 downto 0) := "0111";
+
    signal DPC_START_NEXT            : unsigned(23 downto 0) := (others => '0'); -- 0x04100000 (RW): [23:0] DMEM/RDRAM start address
    signal DPC_END_NEXT              : unsigned(23 downto 0) := (others => '0'); -- 0x04100004 (RW): [23:0] DMEM/RDRAM end address
    signal DPC_CURRENT               : unsigned(23 downto 0) := (others => '0'); -- 0x04100008 (R): [23:0] DMEM/RDRAM current address
@@ -146,6 +149,11 @@ architecture arch of RDP is
    signal commandCntNext            : unsigned(4 downto 0) := (others => '0');
    signal commandReqData            : std_logic;
    signal commandSyncFull           : std_logic;
+   signal commandPipeActive         : std_logic;
+   signal cmdfifo_nonempty          : std_logic;
+   signal rdp_tmem_busy             : std_logic;
+   signal rdp_buf_busy              : std_logic;
+   signal rdp_pipe_busy             : std_logic;
    
    signal cmdDDR3copy_Addr          : unsigned(4 downto 0) := (others => '0');
    signal cmdDDR3copy_Data          : std_logic_vector(63 downto 0);
@@ -422,6 +430,13 @@ begin
    FB_req_addr  <= settings_colorImage.FB_base + FBaddr;
    FB_reqZ_addr <= settings_Z_base + FBZaddr;
 
+   rdp_tmem_busy <= '1' when (memState = WAITTEXTUREDATA or TextureRamWE /= x"00") else '0';
+   rdp_buf_busy  <= '1' when (memState = WAITCOMMANDDATA or cmdDDR3copy_active = '1' or cmdRSPcopy_active = '1' or
+                              cmdfifo_wr = '1' or cmdfifo_wr_1 = '1' or cmdfifo_nonempty = '1' or
+                              memState = WAITFBDATA or writePixelsDone = '0' or
+                              fillWrite = '1' or copyPixel = '1' or writePixel = '1' or writePixelZ = '1') else '0';
+   rdp_pipe_busy <= '1' when (pipe_busy = '1' or fillWrite = '1' or (commandPipeActive = '1' and memState /= WAITFBDATA and memState /= WAITTEXTUREDATA)) else '0';
+
    process (clk1x)
       variable var_dataRead         : std_logic_vector(31 downto 0) := (others => '0');
       variable rdram_finished_new   : std_logic;
@@ -476,15 +491,21 @@ begin
    
                if (commandSyncFull = '1') then
                   irq_out               <= '1';
-                  DPC_BUFBUSY           <= (others => '0');
-                  DPC_PIPEBUSY          <= (others => '0');
                   DPC_STATUS_start_gclk <= '0';
                end if;
    
-               -- some games like NBA JAM just need the clock timer ticking up and some games like OOT depend on them being either zero or very accurate
-               -- as timing is not yet accurate enough, only activate it outside of CIC 6105 here
-               if (CICTYPE(2) = '0') then
+               -- Keep DPC_CLOCK held at 0 on CIC-6105/7105 (OOT rspboot anti-piracy samples DPC_CLOCK if boot timing check fails)
+               if (CICTYPE /= CIC_TYPE_6105 and CICTYPE /= CIC_TYPE_7105) then
                   DPC_CLOCK <= DPC_CLOCK + 1;
+               end if;
+               if (rdp_buf_busy = '1') then
+                  DPC_BUFBUSY <= DPC_BUFBUSY + 1;
+               end if;
+               if (rdp_pipe_busy = '1') then
+                  DPC_PIPEBUSY <= DPC_PIPEBUSY + 1;
+               end if;
+               if (rdp_tmem_busy = '1') then
+                  DPC_TMEM <= DPC_TMEM + 1;
                end if;
    
                -- bus read
@@ -502,9 +523,9 @@ begin
                      var_dataRead(1)  := DPC_STATUS_freeze;
                      var_dataRead(2)  := DPC_STATUS_flush;
                      var_dataRead(3)  := DPC_STATUS_start_gclk;
-                     if (DPC_TMEM > 0) then var_dataRead(4)      := '1'; end if;
-                     if (DPC_PIPEBUSY > 0) then var_dataRead(5)  := '1'; end if;
-                     --if (DPC_BUFBUSY > 0) then var_dataRead(6)  := '1'; end if;
+                     var_dataRead(4)  := rdp_tmem_busy;
+                     var_dataRead(5)  := rdp_pipe_busy or DPC_STATUS_start_gclk; -- stays set from DP_END until SyncFull
+                     var_dataRead(6)  := rdp_buf_busy;
                      var_dataRead(7)  := DPC_STATUS_cbuf_ready;
                      var_dataRead(8)  := DPC_STATUS_dma_busy;
                      var_dataRead(9)  := DPC_STATUS_end_pending;
@@ -567,8 +588,6 @@ begin
                         
                         if (DPC_STATUS_freeze = '0') then
                            DPC_STATUS_start_gclk <= '1';
-                           DPC_BUFBUSY           <= x"000001"; -- hack
-                           DPC_PIPEBUSY          <= x"000001"; -- hack
                         end if;
                      
                      when x"0000C" => 
@@ -577,8 +596,6 @@ begin
                         if (reg_dataWrite(2) = '1') then 
                            DPC_STATUS_freeze     <= '0'; 
                            DPC_STATUS_start_gclk <= '1';
-                           DPC_BUFBUSY           <= x"000001"; -- hack
-                           DPC_PIPEBUSY          <= x"000001"; -- hack
                         end if;
                         if (reg_dataWrite(3) = '1') then DPC_STATUS_freeze        <= '1'; end if;
                         if (reg_dataWrite(4) = '1') then DPC_STATUS_flush         <= '0'; end if;
@@ -839,6 +856,8 @@ begin
       poly_start              => poly_start,     
       poly_loading_mode       => poly_loading_mode,     
       sync_full               => commandSyncFull,     
+      pipe_active             => commandPipeActive,
+      cmdfifo_nonempty        => cmdfifo_nonempty,
 
       -- synthesis translate_off
       export_command_done     => export_command_done, 
