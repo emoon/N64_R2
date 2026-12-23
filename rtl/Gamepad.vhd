@@ -680,7 +680,7 @@ begin
                      end if;
                   else
                      toPIF_timeout   <= '1';
-                     stateNext       <= IDLE;
+                     state           <= IDLE;
                   end if;
                   
                when PAKREAD_WRITEPIF =>
