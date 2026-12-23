@@ -133,7 +133,11 @@ architecture arch of memorymux is
    signal dataFromBusses : std_logic_vector(31 downto 0);
    signal bus_done       : std_logic;
    
-   signal last_addr      : unsigned(31 downto 0); 
+   signal last_addr      : unsigned(31 downto 0) := (others => '0');
+   signal last_req64     : std_logic := '0';
+   signal last_rnw       : std_logic := '0';
+   signal bus_read_hi    : std_logic := '0';
+   signal bus_read_hi_req: std_logic := '0';
    
    signal bus_slow       : integer range 0 to 4095;
    
@@ -143,10 +147,23 @@ architecture arch of memorymux is
 
 begin 
 
-   process (mem_address, mem_request, mem_rnw, mem_dataWrite, mem_req64)
+   process (mem_address, mem_request, mem_rnw, mem_dataWrite, mem_req64, bus_read_hi, bus_read_hi_req, last_addr)
       variable data_rotated : std_logic_vector(31 downto 0);
+      variable req_active   : std_logic;
+      variable req_addr     : unsigned(31 downto 0);
+      variable req_rnw      : std_logic;
    begin
    
+      if (bus_read_hi = '1') then
+         req_active := bus_read_hi_req;
+         req_addr   := last_addr(31 downto 3) & "100";
+         req_rnw    := '1';
+      else
+         req_active := mem_request;
+         req_addr   := mem_address;
+         req_rnw    := mem_rnw;
+      end if;
+
       if (mem_req64 = '1') then
          data_rotated := byteswap32(mem_dataWrite(63 downto 32));
       else
@@ -156,115 +173,115 @@ begin
       -- RDRAM Regs
       bus_RDR_read       <= '0';
       bus_RDR_write      <= '0';
-      bus_RDR_addr       <= mem_address(19 downto 2) & "00";
+      bus_RDR_addr       <= req_addr(19 downto 2) & "00";
       bus_RDR_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#03F00000# and mem_address < 16#04000000#) then
-         bus_RDR_read    <= mem_rnw;
-         bus_RDR_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#03F00000# and req_addr < 16#04000000#) then
+         bus_RDR_read    <= req_rnw;
+         bus_RDR_write   <= not req_rnw;
       end if;        
       
       -- rsp
       bus_RSP_read       <= '0';
       bus_RSP_write      <= '0';
-      bus_RSP_addr       <= mem_address(19 downto 2) & "00";
+      bus_RSP_addr       <= req_addr(19 downto 2) & "00";
       bus_RSP_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04000000# and mem_address < 16#04100000#) then
-         bus_RSP_read    <= mem_rnw;
-         bus_RSP_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04000000# and req_addr < 16#04100000#) then
+         bus_RSP_read    <= req_rnw;
+         bus_RSP_write   <= not req_rnw;
       end if;    
 
       -- RDP
       bus_RDP_read       <= '0';
       bus_RDP_write      <= '0';
-      bus_RDP_addr       <= mem_address(19 downto 2) & "00";
+      bus_RDP_addr       <= req_addr(19 downto 2) & "00";
       bus_RDP_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04100000# and mem_address < 16#04200000#) then
-         bus_RDP_read    <= mem_rnw;
-         bus_RDP_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04100000# and req_addr < 16#04200000#) then
+         bus_RDP_read    <= req_rnw;
+         bus_RDP_write   <= not req_rnw;
       end if;        
             
       -- MI
       bus_MI_read       <= '0';
       bus_MI_write      <= '0';
-      bus_MI_addr       <= mem_address(19 downto 2) & "00";
+      bus_MI_addr       <= req_addr(19 downto 2) & "00";
       bus_MI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04300000# and mem_address < 16#04400000#) then
-         bus_MI_read    <= mem_rnw;
-         bus_MI_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04300000# and req_addr < 16#04400000#) then
+         bus_MI_read    <= req_rnw;
+         bus_MI_write   <= not req_rnw;
       end if;        
       
       -- VI
       bus_VI_read       <= '0';
       bus_VI_write      <= '0';
-      bus_VI_addr       <= mem_address(19 downto 2) & "00";
+      bus_VI_addr       <= req_addr(19 downto 2) & "00";
       bus_VI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04400000# and mem_address < 16#04500000#) then
-         bus_VI_read    <= mem_rnw;
-         bus_VI_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04400000# and req_addr < 16#04500000#) then
+         bus_VI_read    <= req_rnw;
+         bus_VI_write   <= not req_rnw;
       end if;            
       
       -- AI
       bus_AI_read       <= '0';
       bus_AI_write      <= '0';
-      bus_AI_addr       <= mem_address(19 downto 2) & "00";
+      bus_AI_addr       <= req_addr(19 downto 2) & "00";
       bus_AI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04500000# and mem_address < 16#04600000#) then
-         bus_AI_read    <= mem_rnw;
-         bus_AI_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04500000# and req_addr < 16#04600000#) then
+         bus_AI_read    <= req_rnw;
+         bus_AI_write   <= not req_rnw;
       end if;      
       
       -- PI registers
       bus_PIreg_read       <= '0';
       bus_PIreg_write      <= '0';
-      bus_PIreg_addr       <= mem_address(19 downto 2) & "00";
+      bus_PIreg_addr       <= req_addr(19 downto 2) & "00";
       bus_PIreg_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04600000# and mem_address < 16#04700000#) then
-         bus_PIreg_read    <= mem_rnw;
-         bus_PIreg_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04600000# and req_addr < 16#04700000#) then
+         bus_PIreg_read    <= req_rnw;
+         bus_PIreg_write   <= not req_rnw;
       end if;
       
       -- RI
       bus_RI_read       <= '0';
       bus_RI_write      <= '0';
-      bus_RI_addr       <= mem_address(19 downto 2) & "00";
+      bus_RI_addr       <= req_addr(19 downto 2) & "00";
       bus_RI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04700000# and mem_address < 16#04800000#) then
-         bus_RI_read    <= mem_rnw;
-         bus_RI_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04700000# and req_addr < 16#04800000#) then
+         bus_RI_read    <= req_rnw;
+         bus_RI_write   <= not req_rnw;
       end if;       
       
       -- SI
       bus_SI_read       <= '0';
       bus_SI_write      <= '0';
-      bus_SI_addr       <= mem_address(19 downto 2) & "00";
+      bus_SI_addr       <= req_addr(19 downto 2) & "00";
       bus_SI_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#04800000# and mem_address < 16#04900000#) then
-         bus_SI_read    <= mem_rnw;
-         bus_SI_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#04800000# and req_addr < 16#04900000#) then
+         bus_SI_read    <= req_rnw;
+         bus_SI_write   <= not req_rnw;
       end if; 
       
       -- PI cart
       bus_PIcart_read       <= '0';
       bus_PIcart_write      <= '0';
-      bus_PIcart_addr       <= mem_address;
+      bus_PIcart_addr       <= req_addr;
       bus_PIcart_dataWrite  <= data_rotated;
-      if (mem_request = '1' and mem_address >= 16#05000000# and mem_address < 16#1FC00000#) then
-         bus_PIcart_read    <= mem_rnw;
-         bus_PIcart_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#05000000# and req_addr < 16#1FC00000#) then
+         bus_PIcart_read    <= req_rnw;
+         bus_PIcart_write   <= not req_rnw;
       end if;
-      if (mem_request = '1' and mem_address >= 16#1FD00000# and mem_address <= 16#7FFFFFFF#) then
-         bus_PIcart_read    <= mem_rnw;
-         bus_PIcart_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#1FD00000# and req_addr <= 16#7FFFFFFF#) then
+         bus_PIcart_read    <= req_rnw;
+         bus_PIcart_write   <= not req_rnw;
       end if;
       
       -- PIF
       bus_PIF_read       <= '0';
       bus_PIF_write      <= '0';
-      bus_PIF_addr       <= mem_address(10 downto 2) & "00";
+      bus_PIF_addr       <= req_addr(10 downto 2) & "00";
       bus_PIF_dataWrite  <= byteswap32(data_rotated);
-      if (mem_request = '1' and mem_address >= 16#1FC00000# and mem_address < 16#1FC00800#) then
-         bus_PIF_read    <= mem_rnw;
-         bus_PIF_write   <= not mem_rnw;
+      if (req_active = '1' and req_addr >= 16#1FC00000# and req_addr < 16#1FC00800#) then
+         bus_PIF_read    <= req_rnw;
+         bus_PIF_write   <= not req_rnw;
       end if;
 
    end process;
@@ -292,13 +309,23 @@ begin
          if (reset = '1') then
 
             state            <= IDLE;
+            bus_read_hi      <= '0';
+            bus_read_hi_req  <= '0';
+            last_req64       <= '0';
+            last_rnw         <= '0';
            
          else
          
+            if (ce = '1') then
+               bus_read_hi_req <= '0';
+            end if;
+
             case (state) is
                when IDLE =>
                
-                  last_addr <= mem_address;
+                  last_addr  <= mem_address;
+                  last_req64 <= mem_req64;
+                  last_rnw   <= mem_rnw;
                   
                   rdram_rnw       <= mem_rnw;
                   rdram_address   <= mem_address(27 downto 3) & "000";
@@ -474,20 +501,30 @@ begin
                   end if;
                   
                when WAITBUS =>
-                  if (bus_done = '1') then
-                     if (bus_slow = 0 or FASTBUS = '1') then
+                  if (bus_done = '1' and bus_read_hi_req = '0') then
+                     if (bus_read_hi = '1') then
+                        mem_dataRead(63 downto 32) <= byteswap32(dataFromBusses);
+                        bus_read_hi                <= '0';
+                     else
+                        case (last_addr(1 downto 0)) is
+                           when "00" =>
+                              mem_dataRead(31 downto 0)  <= byteswap32(dataFromBusses);
+                              mem_dataRead(63 downto 32) <= (others => '0');
+                           when "01" => mem_dataRead(7 downto 0)  <= dataFromBusses(23 downto 16);
+                           when "10" => mem_dataRead(15 downto 0) <= dataFromBusses(7 downto 0) & dataFromBusses(15 downto 8);
+                           when "11" => mem_dataRead(7 downto 0)  <= dataFromBusses(7 downto 0);
+                           when others => null;
+                        end case;
+                     end if;
+                     if (bus_read_hi = '0' and last_req64 = '1' and last_rnw = '1' and last_addr(2 downto 0) = "000") then
+                        bus_read_hi     <= '1';
+                        bus_read_hi_req <= '1';
+                     elsif (bus_slow = 0 or FASTBUS = '1') then
                         mem_done <= '1';
                         state    <= IDLE;
                      else
                         state    <= WAITSLOW;
                      end if;
-                     case (last_addr(1 downto 0)) is
-                        when "00" => mem_dataRead(31 downto 0) <= dataFromBusses(7 downto 0) & dataFromBusses(15 downto 8) & dataFromBusses(23 downto 16) & dataFromBusses(31 downto 24);
-                        when "01" => mem_dataRead(7 downto 0)  <= dataFromBusses(23 downto 16);
-                        when "10" => mem_dataRead(15 downto 0) <= dataFromBusses(7 downto 0) & dataFromBusses(15 downto 8);
-                        when "11" => mem_dataRead(7 downto 0)  <= dataFromBusses(7 downto 0);
-                        when others => null;
-                     end case;
                   end if;
                   
                when WAITRAM =>

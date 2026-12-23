@@ -22,19 +22,24 @@ end entity;
 
 architecture arch of RDRAMRegs is
 
-   signal addr      : std_logic_vector(5 downto 0);
-   signal wren_a    : std_logic;
-   signal q_b       : std_logic_vector(31 downto 0);
+   signal addr         : std_logic_vector(5 downto 0);
+   signal wren_a       : std_logic;
+   signal q_b          : std_logic_vector(31 downto 0);
    
-   signal read_next : std_logic := '0';
-   signal read_ram  : std_logic := '0';
-   signal read_xor  : std_logic := '0';
+   signal reg_written  : std_logic_vector(63 downto 0) := (others => '0');
+
+   signal read_next    : std_logic := '0';
+   signal read_ram     : std_logic := '0';
+   signal read_xor     : std_logic := '0';
+   signal read_config  : std_logic := '0';
+   signal read_written : std_logic := '0';
+   signal read_reg     : unsigned(3 downto 0) := (others => '0');
 
 begin 
 
    addr   <= std_logic_vector(bus_addr(14 downto 13)) & std_logic_vector(bus_addr(5 downto 2));
 
-   wren_a <= '1' when (bus_write = '1' and bus_addr(9 downto 0) <= 16#24#) else '0';
+   wren_a <= '1' when (bus_write = '1' and bus_addr(5 downto 2) >= 1 and bus_addr(5 downto 2) <= 9) else '0';
 
    iREGRAM: entity mem.ram_sdp
    generic map 
@@ -50,7 +55,7 @@ begin
       wren        => wren_a,
       
       rdclock     => clk1x,
-      rdclken     => '1',
+      rdclken     => ce,
       rdaddress   => addr,
       q           => q_b
    );  
@@ -60,42 +65,68 @@ begin
    begin
       if rising_edge(clk1x) then
       
-         read_next    <= '0';
-      
          if (reset = '1') then
             
             bus_done     <= '0';
+            reg_written  <= (others => '0');
+            read_next    <= '0';
+            read_ram     <= '0';
+            read_xor     <= '0';
+            read_config  <= '0';
+            read_written <= '0';
+            read_reg     <= (others => '0');
             
          elsif (ce = '1') then
          
             bus_done     <= '0';
             bus_dataRead <= (others => '0');
+            read_next    <= '0';
 
             -- bus read
             if (bus_read = '1') then
-               read_next <= '1';
-               read_ram  <= '0';
-               read_xor  <= '0';
-               if (bus_addr(9 downto 0) <= 16#24#) then
+               read_next    <= '1';
+               read_ram     <= '0';
+               read_xor     <= '0';
+               read_config  <= '0';
+               read_written <= reg_written(to_integer(unsigned(addr)));
+               read_reg     <= bus_addr(5 downto 2);
+               if (bus_addr(5 downto 2) = 0) then
+                  read_config <= '1';
+               elsif (bus_addr(5 downto 2) <= 9) then
                   read_ram <= '1';
                end if;
-               if (bus_addr(9 downto 0) = 16#C#) then
+               if (bus_addr(5 downto 2) = 3) then
                   read_xor <= '1';
                end if;
             end if;
             
             if (read_next = '1') then
                bus_done <= '1';
-               if (read_xor = '1') then
-                  bus_dataRead <= q_b xor x"C0C0C0C0";
+               if (read_config = '1') then
+                  bus_dataRead <= x"B4190010";
                elsif (read_ram = '1') then
-                  bus_dataRead <= q_b;
+                  if (read_written = '1') then
+                     if (read_xor = '1') then
+                        bus_dataRead <= q_b xor x"C0C0C0C0";
+                     else
+                        bus_dataRead <= q_b;
+                     end if;
+                  else
+                     case (to_integer(read_reg)) is
+                        when 2      => bus_dataRead <= x"2B3B1A0B";
+                        when 6      => bus_dataRead <= x"101C0A04";
+                        when others => bus_dataRead <= (others => '0');
+                     end case;
+                  end if;
                end if;
             end if;
             
             -- bus write
             if (bus_write = '1') then
                bus_done <= '1';
+               if (wren_a = '1') then
+                  reg_written(to_integer(unsigned(addr))) <= '1';
+               end if;
             end if;
 
          end if;
