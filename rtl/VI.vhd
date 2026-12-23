@@ -112,7 +112,7 @@ architecture arch of VI is
 
    signal VI_ORIGIN                       : unsigned(23 downto 0) := (others => '0');  -- 0x04400004 (RW): [23:0] frame buffer origin in bytes
    signal VI_WIDTH                        : unsigned(11 downto 0) := (others => '0');  -- 0x04400008 (RW): [11:0] frame buffer line width in pixels 
-   signal VI_INTR                         : unsigned( 9 downto 0) := (others => '0');  -- 0x0440000C (RW): [9:0] interrupt when current half-line = V_INTR
+   signal VI_INTR                         : unsigned( 9 downto 0) := (others => '0');  -- 0x0440000C (RW): [9:0] interrupt coincidence half-line target
    signal VI_CURRENT                      : unsigned( 9 downto 0) := (others => '0');  -- 0x04400010 (RW): [9:0] current half line, sampled once per line (the lsb of V_CURRENT is constant within a field, and in interlaced modes gives the field number - which is constant for non - interlaced modes)  - Writes clears interrupt line
    signal VI_HSYNC_WIDTH                  : unsigned( 7 downto 0) := (others => '0');  -- 0x04400014 (RW): [7:0] horizontal sync width in pixels
    signal VI_BURST_BURSTWIDTH             : unsigned( 7 downto 0) := (others => '0');  -- 0x04400014 (RW): [15:8] color burst width in pixels
@@ -230,8 +230,16 @@ begin
             bus_done     <= '0';
             bus_dataRead <= (others => '0');
             
-            if (newLine = '1' and (VI_CURRENT(9 downto 1) & '0') = VI_INTR) then
-               irq_out <= '1';
+            if (VI_CTRL_TYPE /= "00" and newLine = '1') then
+               if (VI_CTRL_SERRATE = '1' and VI_CURRENT(0) = '1' and VI_INTR(0) = '0') then
+                  if (('0' & VI_CURRENT) + 1 = ('0' & VI_INTR)) then
+                     irq_out <= '1';
+                  end if;
+               elsif (VI_CTRL_SERRATE = '1' and VI_CURRENT(0) = '0' and VI_INTR = 0 and VI_CURRENT = VI_V_SYNC) then
+                  irq_out <= '1';
+               elsif (VI_CURRENT(9 downto 1) = VI_INTR(9 downto 1)) then
+                  irq_out <= '1';
+               end if;
             end if;
 
             -- bus read
@@ -255,7 +263,10 @@ begin
                   when x"00004" => bus_dataRead(23 downto  0) <= std_logic_vector(VI_ORIGIN          );    
                   when x"00008" => bus_dataRead(11 downto  0) <= std_logic_vector(VI_WIDTH           );    
                   when x"0000C" => bus_dataRead( 9 downto  0) <= std_logic_vector(VI_INTR            );    
-                  when x"00010" => bus_dataRead( 9 downto  0) <= std_logic_vector(VI_CURRENT         );    
+                  when x"00010" =>
+                     if (VI_CTRL_TYPE /= "00") then
+                        bus_dataRead( 9 downto  0) <= std_logic_vector(VI_CURRENT         );
+                     end if;
                   when x"00014" => bus_dataRead( 7 downto  0) <= std_logic_vector(VI_HSYNC_WIDTH     );    
                                    bus_dataRead(15 downto  8) <= std_logic_vector(VI_BURST_BURSTWIDTH);    
                                    bus_dataRead(19 downto 16) <= std_logic_vector(VI_VSYNC_WIDTH     );    
