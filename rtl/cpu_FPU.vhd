@@ -203,6 +203,7 @@ architecture arch of cpu_FPU is
    signal ADD_stage1          : std_logic := '0';
    signal ADD_stage2          : std_logic := '0';
    signal ADD_useADD          : std_logic := '0';
+   signal ADD_useADD_1        : std_logic := '0';
    signal ADD_swapped         : std_logic := '0';
    signal ADD_AGrB            : std_logic := '0';
    signal ADD_exp_initial     : unsigned(10 downto 0);
@@ -1301,6 +1302,7 @@ begin
          -- stage 1
          if (ADD_start = '1' or SUB_start = '1') then
             signOut      <= ((not signA_1) and (not ADD_AGrB) and (SUB_start xor signB_1)) or ((signA_1) and (ADD_AGrB or (SUB_start xor signB_1)));
+            ADD_useADD_1 <= ADD_useADD;
             flag_inexact <= ADD_shift_lostbits;
             ADD_exp      <= ADD_exp_initial;
             
@@ -1326,7 +1328,13 @@ begin
               
             if (ADD_result = 0) then
                ADD_exp <= (others => '0'); 
-               signout <= '0';
+               if (ADD_useADD_1 = '0') then
+                  if (roundmode_save = 3) then
+                     signOut <= '1';
+                  else
+                     signOut <= '0';
+                  end if;
+               end if;
             elsif (ADD_leadingZeros >= ADD_exp) then
                ADD_exp        <= (others => '0'); 
                flag_underflow <= '1';
