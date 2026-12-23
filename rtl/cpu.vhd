@@ -402,7 +402,6 @@ architecture arch of cpu is
    signal decodeCacheEnable            : std_logic := '0';
    signal decodeCacheTLBTranslate      : std_logic := '0';
    signal decodeSetLL                  : std_logic := '0';
-   signal decodeResetLL                : std_logic := '0';
    signal decodeERET                   : std_logic := '0';
    signal decodeCOP0ReadEnable         : std_logic := '0';
    signal decodeCOP0WriteEnable        : std_logic := '0';
@@ -1501,7 +1500,6 @@ begin
                   decodeCacheEnable       <= '0';
                   decodeCacheTLBTranslate <= '0';
                   decodeSetLL             <= '0';
-                  decodeResetLL           <= '0';
                   decodeERET              <= '0';
                   decodeCOP0ReadEnable    <= '0';
                   decodeCOP0WriteEnable   <= '0';
@@ -2173,7 +2171,6 @@ begin
                         decodeResultMux         <= RESULTMUX_BIT;
                         decodeBitFuncType       <= BITFUNC_SC;
                         decodeMemWriteLL        <= '1';
-                        decodeResetLL           <= '1';
                         decodeMemWriteType      <= MEMWRITETYPE_WORD;
                         decodeExcType           <= EXCTYPE_ADDRW;
                         decodeExcCode           <= x"5";
@@ -2203,7 +2200,6 @@ begin
                         decodeResultMux         <= RESULTMUX_BIT;
                         decodeBitFuncType       <= BITFUNC_SC;
                         decodeMemWriteLL        <= '1';
-                        decodeResetLL           <= '1';
                         decodeMem64Bit          <= '1';
                         decodeMemWriteType      <= MEMWRITETYPE_DWORD;
                         decodeExcType           <= EXCTYPE_ADDRD;
@@ -2665,6 +2661,9 @@ begin
                executeMemAddress     <= TLB_dataAddrOutLookup;
                executeNew            <= '1';
                if (exception = '0') then
+                  if (executeSetLL = '1') then
+                     llBit <= '1';
+                  end if;
                   if (executeMemReadEnable = '1') then
                      executeStallFromMEM <= '1';
                   else
@@ -2672,10 +2671,12 @@ begin
                   end if;
                else
                   stall3                <= '0';
+                  resultWriteEnable     <= '0';
                   executeMemReadEnable  <= '0';
                   executeMemWriteEnable <= '0';
                   executeICacheEnable   <= '0';
                   executeDCacheEnable   <= '0';
+                  executeSetLL          <= '0';
                end if;
                if (TLB_dataUseCacheLookup = '1' and DATACACHEON_intern = '1') then
                   executeMemUseCache <= DATACACHETLBON_intern;
@@ -2783,12 +2784,8 @@ begin
 
                      if (decodeERET = '1') then
                         llBit <= '0';
-                     elsif (EXEExceptionMem = '0') then
-                        if (decodeResetLL = '1') then
-                           llBit <= '0';
-                        elsif (decodeSetLL = '1') then
-                           llBit <= '1';
-                        end if;
+                     elsif (EXEExceptionMem = '0' and decodeSetLL = '1' and TLB_dataStall = '0') then
+                        llBit <= '1';
                      end if;
 
                      executeMemUseCache <= '0';

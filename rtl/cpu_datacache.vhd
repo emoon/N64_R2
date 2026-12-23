@@ -273,7 +273,7 @@ begin
                        '1'     when ((state = IDLE and read_hit = '1' and write_ena = '1') or (writeMode = '1' and state = FILL and ram_done = '1')) else 
                        '0';
    
-   read_busy       <= '1' when (state = READWAIT or state = WAITSLOW or state = FILL) else '0';
+   read_busy       <= '1' when (state = READWAIT or state = WAITSLOW or (state = FILL and writeMode = '0')) else '0';
    
    read_done       <= '1' when (state = IDLE and write_ena_1 = '0' and read_hit = '1' and read_ena = '1' and slow_on = '0') else
                       '1' when (state = READWAIT) else
