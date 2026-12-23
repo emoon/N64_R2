@@ -75,6 +75,120 @@ entity cpu is
 end entity;
 
 architecture arch of cpu is
+
+   procedure decode_segment
+   (
+      addr      : in  unsigned(63 downto 0);
+      priv      : in  unsigned(1 downto 0);
+      is64      : in  std_logic;
+      erl       : in  std_logic;
+      tlbMapped : out std_logic;
+      cached    : out std_logic;
+      full32    : out std_logic;
+      unused    : out std_logic
+   ) is
+      constant ZERO33 : unsigned(32 downto 0) := (others => '0');
+      constant ONES33 : unsigned(32 downto 0) := (others => '1');
+      constant ZERO22 : unsigned(21 downto 0) := (others => '0');
+      constant ZERO27 : unsigned(26 downto 0) := (others => '0');
+      constant ONES9  : unsigned(8 downto 0)  := (others => '1');
+      variable hi33_all0   : boolean;
+      variable hi33_all1   : boolean;
+      variable hi22_zero   : boolean;
+      variable hi27_xkphys : boolean;
+      variable xkseg_ok    : boolean;
+      variable compat_seg  : boolean;
+   begin
+      tlbMapped   := '0';
+      cached      := '0';
+      full32      := '0';
+      unused      := '0';
+      compat_seg  := false;
+
+      hi33_all0   := (addr(63 downto 31) = ZERO33);
+      hi33_all1   := (addr(63 downto 31) = ONES33);
+      hi22_zero   := (addr(61 downto 40) = ZERO22);
+      hi27_xkphys := (addr(58 downto 32) = ZERO27);
+      xkseg_ok    := (addr(39 downto 31) /= ONES9);
+
+      if (is64 = '1') then
+         case (addr(63 downto 62)) is
+            when "00" => -- xuseg / xsuseg / xkuseg (low 2 GiB direct uncached when ERL=1)
+               if (erl = '1' and hi33_all0) then
+                  full32 := '1';
+               elsif (hi22_zero) then
+                  tlbMapped := '1';
+               else
+                  unused := '1';
+               end if;
+
+            when "01" => -- xsseg / xksseg
+               if (hi22_zero and (priv = "00" or priv = "01")) then
+                  tlbMapped := '1';
+               else
+                  unused := '1';
+               end if;
+
+            when "10" => -- xkphys
+               if (hi27_xkphys and priv = "00") then
+                  full32 := '1';
+                  if (addr(61 downto 59) /= "010") then
+                     cached := '1';
+                  end if;
+               else
+                  unused := '1';
+               end if;
+
+            when others => -- "11": xkseg or 32-bit compatibility segments
+               if (hi22_zero and xkseg_ok and priv = "00") then
+                  tlbMapped := '1';
+               elsif (hi33_all1) then
+                  compat_seg := true;
+               else
+                  unused := '1';
+               end if;
+         end case;
+      else
+         if (hi33_all0) then -- useg / suseg / kuseg (direct uncached when ERL=1)
+            if (erl = '1') then
+               full32 := '1';
+            else
+               tlbMapped := '1';
+            end if;
+         elsif (hi33_all1) then
+            compat_seg := true;
+         else
+            unused := '1';
+         end if;
+      end if;
+
+      if (compat_seg) then
+         case (addr(30 downto 29)) is
+            when "00" => -- kseg0 / ckseg0
+               if (priv = "00") then
+                  cached := '1';
+               else
+                  unused := '1';
+               end if;
+            when "01" => -- kseg1 / ckseg1
+               if (priv /= "00") then
+                  unused := '1';
+               end if;
+            when "10" => -- sseg / ksseg / csseg / cksseg
+               if (priv = "00" or priv = "01") then
+                  tlbMapped := '1';
+               else
+                  unused := '1';
+               end if;
+            when others => -- kseg3 / ckseg3
+               if (priv = "00") then
+                  tlbMapped := '1';
+               else
+                  unused := '1';
+               end if;
+         end case;
+      end if;
+   end procedure;
      
    -- register file
    signal regs_address_a               : std_logic_vector(4 downto 0);
@@ -214,10 +328,29 @@ architecture arch of cpu is
    
    signal cacheHitLast                 : std_logic := '0';
    
-   -- regs           
+   -- regs
    signal fetchReady                   : std_logic := '0';
-   
-   -- wires   
+   signal fetchAdEL_stall              : std_logic := '0';
+   signal mem1_full32                  : std_logic := '0';
+
+   -- wires
+   signal fetchPrivilegeMode           : unsigned(1 downto 0);
+   signal fetchBit64Mode               : std_logic;
+   signal fetchERL                     : std_logic;
+   signal fetch1_TLBmapped             : std_logic;
+   signal fetch1_cached                : std_logic;
+   signal fetch1_full32                : std_logic;
+   signal fetch1_unused                : std_logic;
+   signal fetch2_TLBmapped             : std_logic;
+   signal fetch2_cached                : std_logic;
+   signal fetch2_full32                : std_logic;
+   signal fetch2_unused                : std_logic;
+   signal fetch_cached                 : std_logic;
+   signal fetch_full32                 : std_logic;
+   signal fetch1_adel                  : std_logic;
+   signal fetch2_adel                  : std_logic;
+   signal fetchAdEL_raw                : std_logic;
+   signal fetchAdEL_exc                : std_logic;
    signal mem1_request                 : std_logic := '0';
    signal mem1_cacherequest            : std_logic := '0';
    signal mem1_address                 : unsigned(31 downto 0) := (others => '0'); 
@@ -474,7 +607,6 @@ architecture arch of cpu is
    signal executeCOP1Target            : unsigned(4 downto 0) := (others => '0');
    signal executeCOP1ReadEnable        : std_logic := '0';
    signal execute_unstallFPUForward    : std_logic := '0';
-   signal execute_ERET                 : std_logic := '0';
    signal execute_TLBR                 : std_logic := '0';
    signal execute_TLBWI                : std_logic := '0';
    signal execute_TLBWR                : std_logic := '0';
@@ -486,6 +618,9 @@ architecture arch of cpu is
    signal llBit                        : std_logic := '0';
 
    --wires
+   signal eret_active                  : std_logic := '0';
+   signal eret_exec                    : std_logic := '0';
+   signal stage1Cancel                 : std_logic := '0';
    signal EXEIgnoreNext                : std_logic := '0';
    signal EXEBranchdelaySlot           : std_logic := '0';
    signal EXECOPBranchDelaySlot        : std_logic := '0';
@@ -528,11 +663,15 @@ architecture arch of cpu is
    signal exceptionPC                  : unsigned(63 downto 0) := (others => '0');
    signal COP0ReadValue                : unsigned(63 downto 0) := (others => '0');
    
+   signal COP0_enable                  : std_logic;
    signal COP1_enable                  : std_logic;
    signal COP2_enable                  : std_logic;
    signal fpuRegMode                   : std_logic;
    signal privilegeMode                : unsigned(1 downto 0);
+   signal eretPrivilegeMode            : unsigned(1 downto 0);
    signal bit64region                  : std_logic;
+   signal eretBit64region              : std_logic;
+   signal errorLevel                   : std_logic;
    signal irqTrigger                   : std_logic;
    signal TLBDone                      : std_logic;
    
@@ -683,12 +822,18 @@ begin
    stall        <= '0' & stall4 & stall3 & stall2 & stall1;
    
    process (clk93)
+      variable mem1_phys : std_logic_vector(31 downto 0);
    begin
       if (rising_edge(clk93)) then
       
          writefifo_wr    <= '0';
          writefifo_Rd    <= '0';
          writefifo_rd_93 <= writefifo_rd_1x;
+         if (mem1_full32 = '1') then
+            mem1_phys := std_logic_vector(mem1_address);
+         else
+            mem1_phys := "000" & std_logic_vector(mem1_address(28 downto 0));
+         end if;
          
          if (reset_93 = '1') then
          
@@ -747,25 +892,25 @@ begin
                end if;
             elsif (mem1_request = '1' or instrcache_request = '1') then
                writefifo_wr                 <= '1';
-               writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 0));
+               writefifo_Din( 95 downto 64) <= mem1_phys;
                writefifo_Din(104)           <= '0';
                writefifo_Din(105)           <= '1';
                writefifo_Din(106)           <= '0';
                writefifo_Din(107)           <= instrcache_request;
                if (instrcache_request = '1') then
-                  writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 5)) & "00000";
-               end if;  
+                  writefifo_Din( 95 downto 64) <= mem1_phys(31 downto 5) & "00000";
+               end if;
             elsif (mem1_request_latched = '1') then
                mem1_request_latched         <= '0';
                writefifo_wr                 <= '1';
-               writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 0));
+               writefifo_Din( 95 downto 64) <= mem1_phys;
                writefifo_Din(104)           <= '0';
                writefifo_Din(105)           <= '1';
                writefifo_Din(106)           <= '0';
                writefifo_Din(107)           <= mem1_cache_latched;
                if (mem1_cache_latched = '1') then
-                  writefifo_Din( 95 downto 64) <= "000" & std_logic_vector(mem1_address(28 downto 5)) & "00000";
-               end if;  
+                  writefifo_Din( 95 downto 64) <= mem1_phys(31 downto 5) & "00000";
+               end if;
             end if;
             
             mem_finished_dataRead <= mem_dataRead;
@@ -1054,24 +1199,54 @@ begin
       SS_reset          => SS_reset
    );
    
+   FetchAddr <= FetchAddr2 when (FetchAddrSelect = '1') else FetchAddr1;
+
+   fetchPrivilegeMode <= "00"              when (exception = '1' or (exceptionStage1 = '1' and eret_active = '0')) else
+                         eretPrivilegeMode when (eret_active = '1') else
+                         privilegeMode;
+
+   fetchBit64Mode     <= eretBit64region   when (eret_active = '1') else
+                         bit64region;
+
+   fetchERL           <= '0'               when (eret_active = '1') else
+                         errorLevel;
+
+   process (FetchAddr1, FetchAddr2, fetchPrivilegeMode, fetchBit64Mode, fetchERL, privilegeMode, bit64region, errorLevel)
+      variable v_tlbMapped : std_logic;
+      variable v_cached    : std_logic;
+      variable v_full32    : std_logic;
+      variable v_unused    : std_logic;
+   begin
+      decode_segment(FetchAddr1, fetchPrivilegeMode, fetchBit64Mode, fetchERL, v_tlbMapped, v_cached, v_full32, v_unused);
+      fetch1_TLBmapped <= v_tlbMapped;
+      fetch1_cached    <= v_cached;
+      fetch1_full32    <= v_full32;
+      fetch1_unused    <= v_unused;
+
+      decode_segment(FetchAddr2, privilegeMode, bit64region, errorLevel, v_tlbMapped, v_cached, v_full32, v_unused);
+      fetch2_TLBmapped <= v_tlbMapped;
+      fetch2_cached    <= v_cached;
+      fetch2_full32    <= v_full32;
+      fetch2_unused    <= v_unused;
+   end process;
+
+   TLB_instrMapped <= fetch2_TLBmapped when (FetchAddrSelect = '1') else fetch1_TLBmapped;
+   fetch_cached    <= fetch2_cached    when (FetchAddrSelect = '1') else fetch1_cached;
+   fetch_full32    <= fetch2_full32    when (FetchAddrSelect = '1') else fetch1_full32;
+
    fetchCache     <= '0' when (INSTRCACHEON = '0') else
                      TLB_instrUseCache when (TLB_instrMapped = '1') else
-                     '1' when (FetchAddr1(31 downto 29) = "100") else  -- todo: only in kernelmode and only in 32bit mode
-                     '0';
-   
-   FetchAddr <= FetchAddr2 when (FetchAddrSelect = '1') else FetchAddr1;
-   
-   FetchAddrTLBMuxed1 <= TLB_instrAddrOutFound when (TLB_instrMapped = '1') else FetchAddr1(31 downto 0);
-   FetchAddrTLBMuxed2 <= TLB_instrAddrOutFound when (TLB_instrMapped = '1') else FetchAddr2(31 downto 0);
+                     fetch_cached;
 
-   -- running from 64 bit sections currently not fully supported to not screw up FPGA route timing
-   TLB_instrMapped <= '1' when (bit64region = '1' and FetchAddr(63 downto 60) < 8) else
-                      '1' when (bit64region = '0' and privilegeMode = "00" and (FetchAddr(31 downto 29) < 4 or FetchAddr(31 downto 29) = 6 or FetchAddr(31 downto 29) = 7)) else
-                      '1' when (bit64region = '0' and privilegeMode = "01" and (FetchAddr(31 downto 29) < 4 or FetchAddr(31 downto 29) = 6)) else
-                      '1' when (bit64region = '0' and privilegeMode = "10" and (FetchAddr(31 downto 29) < 4)) else
-                      '0';
-                      
-   TLB_instrReq <= '1' when (TLB_instrMapped = '1' and (stall = 0 or TLB_ss_load = '1')) else '0';
+   FetchAddrTLBMuxed1 <= TLB_instrAddrOutFound when (fetch1_TLBmapped = '1') else FetchAddr1(31 downto 0);
+   FetchAddrTLBMuxed2 <= TLB_instrAddrOutFound when (fetch2_TLBmapped = '1') else FetchAddr2(31 downto 0);
+
+   fetch1_adel    <= '1' when (exception = '0' and (exceptionStage1 = '0' or eret_active = '1') and (fetch1_unused = '1' or FetchAddr1(1 downto 0) /= "00")) else '0';
+   fetch2_adel    <= '1' when (exception = '0' and (fetch2_unused = '1' or FetchAddr2(1 downto 0) /= "00")) else '0';
+   fetchAdEL_raw  <= fetch2_adel when (FetchAddrSelect = '1') else fetch1_adel;
+   fetchAdEL_exc  <= fetchAdEL_raw when (stall = 0) else '0';
+
+   TLB_instrReq <= '1' when (TLB_instrMapped = '1' and fetchAdEL_raw = '0' and (stall = 0 or TLB_ss_load = '1')) else '0';
    
    process (clk93)
    begin
@@ -1094,10 +1269,12 @@ begin
                fill_addrTag   <= unsigned(ss_in(0)(31 downto 0));
                PC             <= unsigned(ss_in(0)); -- x"FFFFFFFFBFC00000";                    
             end if;
-            stall1         <= '1';
-            fetchReady     <= '1';
-            useCached_data <= '0';
-            opcode0        <= (others => '0'); --unsigned(ss_in(14));
+            stall1          <= '1';
+            fetchAdEL_stall <= '0';
+            mem1_full32     <= '0';
+            fetchReady      <= '1';
+            useCached_data  <= '0';
+            opcode0         <= (others => '0'); --unsigned(ss_in(14));
          
          elsif (ce_93 = '1') then
 
@@ -1113,7 +1290,10 @@ begin
          
             if (stall1 = '1') then
             
-               if (instrcache_fill_done = '1' and useCached_data = '1') then
+               if (fetchAdEL_stall = '1') then
+                  stall1          <= '0';
+                  fetchAdEL_stall <= '0';
+               elsif (instrcache_fill_done = '1' and useCached_data = '1') then
                   useCached_data <= '0';
                   stall1         <= '0';
                   opcode0        <= unsigned(instrcache_data);
@@ -1147,13 +1327,20 @@ begin
                
                if (TLB_instrMapped = '1') then
                   mem1_address <= TLB_instrAddrOutFound;
+                  mem1_full32  <= '0';
                   fill_addrTag <= FetchAddr(31 downto 0);
                else
                   mem1_address <= FetchAddr(31 downto 0);
+                  mem1_full32  <= fetch_full32;
                   fill_addrTag <= FetchAddr(31 downto 0);
                end if;
       
-               if (TLB_instrStall = '1') then
+               if (fetchAdEL_raw = '1') then
+                  stall1          <= '1';
+                  fetchAdEL_stall <= '1';
+                  opcode0         <= (others => '0');
+                  useCached_data  <= '0';
+               elsif (TLB_instrStall = '1') then
                   stall1          <= '1'; 
                elsif (fetchCache = '1') then
                   if (instrcache_hit = '0') then
@@ -1703,40 +1890,46 @@ begin
                         decodeResultMux         <= RESULTMUX_LUI;
                         
                      when 16#10# => -- COP0
-                        blockIRQ <= '1';
-                        if (decSource1(4) = '1') then
-                           case (to_integer(decImmData(5 downto 0))) is
-                              when 1 => decodeTLBR  <= '1';                         
-                              when 2 => decodeTLBWI <= '1'; 
-                              when 6 => decodeTLBWR <= '1';
-                              when 8 => decodeTLBP  <= '1';
-                              when 16#18# => -- ERET
-                                 decodeBranchType <= BRANCH_ERET;
-                                 decodeERET       <= '1';
-                                 
-                              when others => null;
-                                 
-                           end case;
+                        if (COP0_enable = '0') then
+                           decodeExcType <= EXCTYPE_DECODE;
+                           decodeExcCode <= x"B";
+                           decodeExcCOP  <= "00";
                         else
-                           case (to_integer(decSource1(3 downto 0))) is
-                           
-                              when 0 => -- mfc0
-                                 decodeCOP0ReadEnable  <= '1';
-                                                   
-                              when 1 => -- dmfc0
-                                 decodeCOP0ReadEnable  <= '1';
-                                 decodeCOP64           <= '1';
-                           
-                              when 4 => -- mtc0
-                                 decodeCOP0WriteEnable <= '1';
-                                 
-                              when 5 => -- dmtc0
-                                 decodeCOP0WriteEnable <= '1';
-                                 decodeCOP64           <= '1';
-                              
-                              when others => null;
-                                 
-                           end case;
+                           blockIRQ <= '1';
+                           if (decSource1(4) = '1') then
+                              case (to_integer(decImmData(5 downto 0))) is
+                                 when 1 => decodeTLBR  <= '1';
+                                 when 2 => decodeTLBWI <= '1';
+                                 when 6 => decodeTLBWR <= '1';
+                                 when 8 => decodeTLBP  <= '1';
+                                 when 16#18# => -- ERET
+                                    decodeBranchType <= BRANCH_ERET;
+                                    decodeERET       <= '1';
+
+                                 when others => null;
+
+                              end case;
+                           else
+                              case (to_integer(decSource1(3 downto 0))) is
+
+                                 when 0 => -- mfc0
+                                    decodeCOP0ReadEnable  <= '1';
+
+                                 when 1 => -- dmfc0
+                                    decodeCOP0ReadEnable  <= '1';
+                                    decodeCOP64           <= '1';
+
+                                 when 4 => -- mtc0
+                                    decodeCOP0WriteEnable <= '1';
+
+                                 when 5 => -- dmtc0
+                                    decodeCOP0WriteEnable <= '1';
+                                    decodeCOP64           <= '1';
+
+                                 when others => null;
+
+                              end case;
+                           end if;
                         end if;
 
                      when 16#11# => -- COP1
@@ -1912,18 +2105,24 @@ begin
                         decodeMemWriteType      <= MEMWRITETYPE_SWR;
                         
                      when 16#2F# => -- Cache
-                        decodeCacheEnable       <= '1';
-                        decodeCacheTLBTranslate <= '1';
-                        
-                        case (to_integer(decSource2)) is
-                           when 16#00# | 16#08# | 16#10# => decodeCacheTLBTranslate <= '0';
-                           when others => null;
-                        end case;
-                        
-                        case (to_integer(decSource2)) is
-                           when 16#00# | 16#01# | 16#05# | 16#08# | 16#09# | 16#0D# | 16#10# | 16#11# | 16#15# | 16#19# => null;
-                           when others => error_instr <= '1';
-                        end case;
+                        if (COP0_enable = '0') then
+                           decodeExcType <= EXCTYPE_DECODE;
+                           decodeExcCode <= x"B";
+                           decodeExcCOP  <= "00";
+                        else
+                           decodeCacheEnable       <= '1';
+                           decodeCacheTLBTranslate <= '1';
+
+                           case (to_integer(decSource2)) is
+                              when 16#00# | 16#08# | 16#10# => decodeCacheTLBTranslate <= '0';
+                              when others => null;
+                           end case;
+
+                           case (to_integer(decSource2)) is
+                              when 16#00# | 16#01# | 16#05# | 16#08# | 16#09# | 16#0D# | 16#10# | 16#11# | 16#15# | 16#19# => null;
+                              when others => error_instr <= '1';
+                           end case;
+                        end if;
 
                      when 16#30# => -- LL
                         decodeMemReadEnable     <= '1';
@@ -2131,11 +2330,8 @@ begin
                         llBit;
    
    ---------------------- branching ------------------
-   --PCnext       <= PC + 4;
-   --PCnextBranch <= pcOld0 + unsigned((resize(signed(decodeImmData), 62) & "00"));
-   -- assume region change cannot/will not happen with counting up or short jumps
-   PCnext       <= PC(63 downto 29) & (PC(28 downto 0) + 4);
-   PCnextBranch <= pcOld0(63 downto 29) & (pcOld0(28 downto 0) + unsigned((resize(signed(decodeImmData), 27) & "00")));
+   PCnext       <= PC + 4;
+   PCnextBranch <= pcOld0 + unsigned((resize(signed(decodeImmData), 62) & "00"));
    
    cmpEqual    <= '1' when (value1 = value2) else '0';
    cmpNegative <= value1(63);
@@ -2143,28 +2339,35 @@ begin
    
    -- use two nextaddress/branch paths with 2 tag rams, so different paths can be calculated in parallel to improve timing
    
-   FetchAddrSelect <= '0'  when (exception = '1' or exceptionStage1 = '1' or executeIgnoreNext = '1' or decodeNew = '0') else
-                      '1'  when (decodeBranchType = BRANCH_BRANCH_BGEZ and (cmpZero = '1' or cmpNegative = '0'))  else
-                      '1'  when (decodeBranchType = BRANCH_BRANCH_BLTZ and cmpNegative = '1')                     else
-                      '1'  when (decodeBranchType = BRANCH_BRANCH_BEQ  and cmpEqual = '1')                        else
-                      '1'  when (decodeBranchType = BRANCH_BRANCH_BNE  and cmpEqual = '0')                        else
-                      '1'  when (decodeBranchType = BRANCH_BRANCH_BLEZ and (cmpZero = '1' or cmpNegative = '1'))  else
-                      '1'  when (decodeBranchType = BRANCH_BRANCH_BGTZ and (cmpZero = '0' and cmpNegative = '0')) else
-                      '1'  when (decodeBranchType = BRANCH_BC1         and decodeSource2(0) = FPU_CF) else
+   FetchAddrSelect <= '0'           when (exception = '1' or executeIgnoreNext = '1' or decodeNew = '0') else
+                      EXEIgnoreNext when (exceptionStage1 = '1' and decodeBranchLikely = '1') else
+                      '0'           when (exceptionStage1 = '1') else
+                      '1'           when (decodeBranchType = BRANCH_BRANCH_BGEZ and (cmpZero = '1' or cmpNegative = '0'))  else
+                      '1'           when (decodeBranchType = BRANCH_BRANCH_BLTZ and cmpNegative = '1')                     else
+                      '1'           when (decodeBranchType = BRANCH_BRANCH_BEQ  and cmpEqual = '1')                        else
+                      '1'           when (decodeBranchType = BRANCH_BRANCH_BNE  and cmpEqual = '0')                        else
+                      '1'           when (decodeBranchType = BRANCH_BRANCH_BLEZ and (cmpZero = '1' or cmpNegative = '1'))  else
+                      '1'           when (decodeBranchType = BRANCH_BRANCH_BGTZ and (cmpZero = '0' and cmpNegative = '0')) else
+                      '1'           when (decodeBranchType = BRANCH_BC1         and decodeSource2(0) = FPU_CF) else
                       '0';
    
-   FetchAddr1 <= exceptionPC                                    when (exception = '1' or exceptionStage1 = '1') else
+   FetchAddr1 <= exceptionPC                                    when (exception = '1' or (exceptionStage1 = '1' and eret_active = '0')) else
                  PCnext                                         when (executeIgnoreNext = '1' or decodeNew = '0') else
                  value1                                         when (decodeBranchType = BRANCH_ALWAYS_REG) else
                  pcOld0(63 downto 28) & decodeJumpTarget & "00" when (decodeBranchType = BRANCH_JUMPIMM) else
                  eretPC                                         when (decodeBranchType = BRANCH_ERET) else
                  PCnext;
 
-   FetchAddr2 <= PCnextBranch;
+   FetchAddr2 <= PCnext when (exceptionStage1 = '1' and decodeBranchLikely = '1') else
+                 PCnextBranch;
    
    EXECOPBranchDelaySlot <= '0' when (executeIgnoreNext = '1') else
-                            '1' when (decodeBranchType /= BRANCH_OFF) else 
+                            '1' when (decodeBranchType /= BRANCH_OFF and decodeBranchType /= BRANCH_ERET) else
                             '0';
+
+   eret_active  <= '1' when (exception = '0' and decodeNew = '1' and executeIgnoreNext = '0' and decodeERET = '1') else '0';
+   eret_exec    <= eret_active when (stall = 0) else '0';
+   stage1Cancel <= '1' when (exception = '0' and decodeNew = '1' and EXEIgnoreNext = '1') else '0';
 
    EXEBranchdelaySlot <= '0' when (executeIgnoreNext = '1') else
                          '1' when (decodeBranchType = BRANCH_ALWAYS_REG) else
@@ -2209,20 +2412,19 @@ begin
    resultDataMuxed64(63 downto 32) <= (others => resultDataMuxed(31)) when decodeResult32 else resultDataMuxed(63 downto 32);
 
    ---------------------- exceptions ------------------
-   exceptionCode_3  <= decodeExcCode;
+   exceptionCode_3  <= x"4" when (EXEExceptionMem = '1' and (decodeMemReadEnable = '1' or decodeCacheEnable = '1')) else
+                       x"5" when (EXEExceptionMem = '1' and (decodeMemWriteEnable = '1' or decodeMemWriteLL = '1')) else
+                       decodeExcCode;
    exception_COP    <= decodeExcCOP;
    
    EXEExceptionMem <= '1' when (decodeExcType = EXCTYPE_ADDRH   and calcMemAddr(0) = '1') else
                       '1' when (decodeExcType = EXCTYPE_ADDRW   and calcMemAddr(1 downto 0) > 0) else
                       '1' when (decodeExcType = EXCTYPE_ADDRD   and calcMemAddr(2 downto 0) > 0) else
-                      -- 2 below should use calcMemAddr to allow inter cycle wraparound, but we can't do that due to timing closure
-                      '1' when (bit64region = '0' and value1(63 downto 32) = x"FFFFFFFF" and value1(31) = '0') else 
-                      '1' when (bit64region = '0' and value1(63 downto 32) = x"00000000" and value1(31) = '1') else
                       '1' when (region_unused = '1') else
                       '0';
    
    exceptionNew3  <= '0' when (exception = '1' or stall > 0 or executeIgnoreNext = '1' or decodeNew = '0') else
-                     '1' when (EXEExceptionMem = '1' and (decodeMemReadEnable = '1' or decodeMemWriteEnable = '1')) else
+                     '1' when (EXEExceptionMem = '1' and (decodeMemReadEnable = '1' or decodeMemWriteEnable = '1' or decodeMemWriteLL = '1' or decodeCacheEnable = '1')) else
                      '1' when (decodeExcType = EXCTYPE_DECODE) else
                      '1' when (decodeExcType = EXCTYPE_PC      and value1(1 downto 0) > 0) else
                      '1' when (decodeExcType = EXCTYPE_ADD     and (((calcResult_add(31) xor value1(31)) and (calcResult_add(31) xor value2(31))) = '1')) else
@@ -2252,73 +2454,22 @@ begin
    FPU_TransferEna      <= decodeFPUTransferEnable when (exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
 
    -- region check
-   -- we optimize the 64bit region to use only the base address for timing purposes. 
-   -- If base+immidiate switches the region-> bad luck
-   process (value1, calcMemAddr, privilegeMode, bit64region)
+   process (calcMemAddr, privilegeMode, bit64region, errorLevel)
+      variable v_tlbMapped : std_logic;
+      variable v_cached    : std_logic;
+      variable v_full32    : std_logic;
+      variable v_unused    : std_logic;
    begin
-   
-      region_TLBmapped <= '0';
-      region_cached    <= '0';
-      region_full32    <= '0';
-      region_unused    <= '0';
-   
-      if (bit64region = '1') then
-         if (privilegeMode = "00") then
-            if    (value1 <= x"000000ffffffffff") then region_TLBmapped <= '1';                   
-            elsif (value1 <= x"3fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"400000ffffffffff") then region_TLBmapped <= '1';                   
-            elsif (value1 <= x"7fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"80000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"87ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"88000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"8fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"90000000ffffffff") then region_full32 <= '1';                      
-            elsif (value1 <= x"97ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"98000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"9fffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"a0000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"a7ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"a8000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"afffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"b0000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"b7ffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"b8000000ffffffff") then region_cached <= '1'; region_full32 <= '1';
-            elsif (value1 <= x"bfffffffffffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"c00000ff7fffffff") then region_TLBmapped <= '1';                   
-            elsif (value1 <= x"ffffffff7fffffff") then region_unused <= '1';                      
-            elsif (value1 <= x"ffffffff9fffffff") then region_cached <= '1';                      
-            elsif (value1 <= x"ffffffffbfffffff") then null;                                           
-            elsif (value1 <= x"ffffffffdfffffff") then region_TLBmapped <= '1';                   
-            else region_TLBmapped <= '1'; 
-            end if;
-         elsif (privilegeMode = "01") then
-            if    (value1 <= x"000000ffffffffff") then region_TLBmapped <= '1';
-            elsif (value1 <= x"3fffffffffffffff") then region_unused <= '1';   
-            elsif (value1 <= x"400000ffffffffff") then region_TLBmapped <= '1';
-            elsif (value1 <= x"ffffffffbfffffff") then region_unused <= '1';   
-            elsif (value1 <= x"ffffffffdfffffff") then region_TLBmapped <= '1';
-            else region_unused <= '1';
-            end if;
-         elsif (privilegeMode = "10") then
-            if (value1 <= x"FFFFFFFFFF") then region_TLBmapped <= '1'; end if;
-         end if;
-      else
-         if (privilegeMode = "00") then
-            if (calcMemAddr(31 downto 29) < 4 or calcMemAddr(31 downto 29) = 6 or calcMemAddr(31 downto 29) = 7) then region_TLBmapped <= '1'; end if;
-            if (calcMemAddr(31 downto 29) = 4) then region_cached <= '1'; end if;
-         elsif (privilegeMode = "01") then
-            if (calcMemAddr(31 downto 29) < 4 or calcMemAddr(31 downto 29) = 6) then region_TLBmapped <= '1'; end if;
-            if (calcMemAddr(31 downto 29) = 4 or calcMemAddr(31 downto 29) = 5 or calcMemAddr(31 downto 29) = 7) then region_unused <= '1'; end if;
-         elsif (privilegeMode = "10") then
-            if (calcMemAddr(31 downto 29) < 4) then region_TLBmapped <= '1'; end if;
-            if (calcMemAddr(31 downto 29) > 3 and calcMemAddr(31 downto 29) < 8) then region_unused <= '1'; end if;
-         end if;
-      end if;
+      decode_segment(calcMemAddr, privilegeMode, bit64region, errorLevel, v_tlbMapped, v_cached, v_full32, v_unused);
+      region_TLBmapped <= v_tlbMapped;
+      region_cached    <= v_cached;
+      region_full32    <= v_full32;
+      region_unused    <= v_unused;
    end process;
    
    EXETLBMapped <= region_TLBmapped;
    
-   EXETLBDataAccess <= decodeMemReadEnable or decodeMemWriteEnable or decodeCacheTLBTranslate or decodeMemWriteLL when (EXETLBMapped = '1' and exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
+   EXETLBDataAccess <= decodeMemReadEnable or decodeMemWriteEnable or decodeCacheTLBTranslate or decodeMemWriteLL when (EXETLBMapped = '1' and EXEExceptionMem = '0' and exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
 
    ---------------------- load/store ------------------
    
@@ -2627,7 +2778,6 @@ begin
                      executeLoadType               <= decodeLoadType;   
                      executeMemReadEnable          <= decodeMemReadEnable and (not EXEExceptionMem); 
    
-                     execute_ERET                  <= decodeERET;
                      executeCOP0WriteEnable        <= decodeCOP0WriteEnable;     
                      executeCOP0ReadEnable         <= decodeCOP0ReadEnable;      
                      executeCOP0Register           <= decodeCOP0Register;
@@ -2640,7 +2790,7 @@ begin
                      
                      executeCOP64                  <= decodeCOP64;
 
-                     executeSetLL                  <= decodeSetLL;
+                     executeSetLL                  <= decodeSetLL and (not EXEExceptionMem);
 
                      if (decodeExcType = EXCTYPE_PC and value1(1 downto 0) > 0) then
                         exceptionAllowDelay <= '1';
@@ -2667,8 +2817,8 @@ begin
                         end if;
                      end if;
 
-                     executeICacheEnable           <= decodeCacheEnable;
-                     executeDCacheEnable           <= decodeCacheEnable;
+                     executeICacheEnable           <= decodeCacheEnable and (not EXEExceptionMem);
+                     executeDCacheEnable           <= decodeCacheEnable and (not EXEExceptionMem);
                      executeCacheCommand           <= decodeSource2;
                      
                      if (DATACACHEON_intern = '0' or (DATACACHETLBON_intern = '0' and EXETLBDataAccess = '1')) then
@@ -3342,7 +3492,9 @@ begin
       cop0_export             => cop0_export,
 -- synthesis translate_on
 
-      eret                    => execute_ERET,
+      eret                    => eret_exec,
+      fetchAdEL               => fetchAdEL_exc,
+      stage1Cancel            => stage1Cancel,
       exception3              => exceptionNew3,
       exceptionNewPC          => exceptionNewPC,
       exceptionPCStore        => value1,
@@ -3359,11 +3511,15 @@ begin
       exception               => exception,   
       exceptionStage1         => exceptionStage1,   
             
+      COP0_enable             => COP0_enable,
       COP1_enable             => COP1_enable,
       COP2_enable             => COP2_enable,
       fpuRegMode              => fpuRegMode,
       privilegeMode           => privilegeMode,
+      eretPrivilegeMode       => eretPrivilegeMode,
       bit64region             => bit64region,
+      eretBit64region         => eretBit64region,
+      errorLevel              => errorLevel,
       
       writeEnable             => executeCOP0WriteEnable,
       regIndex                => executeCOP0Register,

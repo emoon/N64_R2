@@ -34,6 +34,8 @@ entity cpu_cop0 is
 -- synthesis translate_on
                     
       eret                    : in  std_logic;
+      fetchAdEL               : in  std_logic;
+      stage1Cancel            : in  std_logic;
       exception3              : in  std_logic;
       exceptionNewPC          : in  std_logic;
       exceptionPCStore        : in  unsigned(63 downto 0);
@@ -50,11 +52,15 @@ entity cpu_cop0 is
       exception               : out std_logic := '0';
       exceptionStage1         : out std_logic := '0';
             
+      COP0_enable             : out std_logic;
       COP1_enable             : out std_logic;
       COP2_enable             : out std_logic;
       fpuRegMode              : out std_logic;
       privilegeMode           : out unsigned(1 downto 0) := (others => '0');
+      eretPrivilegeMode       : out unsigned(1 downto 0) := (others => '0');
       bit64region             : out std_logic;
+      eretBit64region         : out std_logic;
+      errorLevel              : out std_logic;
                               
       writeEnable             : in  std_logic;
       regIndex                : in  unsigned(4 downto 0);
@@ -175,11 +181,21 @@ architecture arch of cpu_cop0 is
       
    signal COP0_LATCH                      : unsigned(63 downto 0) := (others => '0');   
    
-   signal bit64mode                       : std_logic := '0';
+   signal baseMode                        : unsigned(1 downto 0);
+   signal baseBit64                       : std_logic;
+   signal effectiveMode                   : unsigned(1 downto 0);
+   signal bit64mode                       : std_logic;
    signal tlbMiss1                        : std_logic := '0';
    signal tlbMiss3                        : std_logic := '0';
    signal exceptionEXL                    : std_logic := '0';
    signal exceptionStage1EXL              : std_logic := '0';
+   signal exceptionBit64                  : std_logic := '0';
+   signal exceptionStage1Bit64            : std_logic := '0';
+   signal exceptionStage1Code             : unsigned(3 downto 0) := (others => '0');
+   signal exceptionStage1Addr             : unsigned(63 downto 0) := (others => '0');
+   signal stage1Committed                 : std_logic := '0';
+   signal stage1CommittedEXL              : std_logic := '0';
+   signal stage1CommittedBit64            : std_logic := '0';
    
    signal nextEPC_1                       : unsigned(63 downto 0) := (others => '0');
    signal isDelaySlot_1                   : std_logic := '0';
@@ -329,11 +345,30 @@ architecture arch of cpu_cop0 is
 
 begin 
 
-   COP1_enable   <= COP0_12_SR_enable_cop1;
-   COP2_enable   <= COP0_12_SR_enable_cop2;
-   fpuRegMode    <= COP0_12_SR_floatingPointMode;
-   privilegeMode <= COP0_12_SR_privilegeMode;
-   bit64region   <= bit64mode;
+   baseMode      <= "10" when (COP0_12_SR_privilegeMode(1) = '1') else
+                    COP0_12_SR_privilegeMode;
+
+   baseBit64     <= COP0_12_SR_kernelExtendedAddr when (baseMode = "00") else
+                    COP0_12_SR_supervisorAddr     when (baseMode = "01") else
+                    COP0_12_SR_userExtendedAddr;
+
+   effectiveMode <= "00" when (COP0_12_SR_exceptionLevel = '1' or COP0_12_SR_errorLevel = '1') else
+                    baseMode;
+
+   bit64mode     <= COP0_12_SR_kernelExtendedAddr when (COP0_12_SR_exceptionLevel = '1' or COP0_12_SR_errorLevel = '1') else
+                    baseBit64;
+
+   COP0_enable       <= '1' when (effectiveMode = "00" or COP0_12_SR_enable_cop0 = '1') else '0';
+   COP1_enable       <= COP0_12_SR_enable_cop1;
+   COP2_enable       <= COP0_12_SR_enable_cop2;
+   fpuRegMode        <= COP0_12_SR_floatingPointMode;
+   privilegeMode     <= effectiveMode;
+   eretPrivilegeMode <= "00" when (COP0_12_SR_errorLevel = '1' and COP0_12_SR_exceptionLevel = '1') else baseMode;
+   bit64region       <= bit64mode;
+   eretBit64region   <= COP0_12_SR_kernelExtendedAddr when (COP0_12_SR_errorLevel = '1' and COP0_12_SR_exceptionLevel = '1') else baseBit64;
+   errorLevel        <= COP0_12_SR_errorLevel;
+
+   eretPC <= COP0_30_EPCERROR when (COP0_12_SR_errorLevel = '1') else COP0_14_EPC;
    
    TagLo_Valid   <= COP0_28_TAGLO(7);
    TagLo_Dirty   <= COP0_28_TAGLO(6);
@@ -343,7 +378,7 @@ begin
    begin
    
       irqTrigger <= '0';
-      if (COP0_12_SR_interruptEnable = '1' and COP0_12_SR_exceptionLevel = '0' and COP0_12_SR_errorLevel = '0' and writeEnable = '0') then
+      if (COP0_12_SR_interruptEnable = '1' and COP0_12_SR_exceptionLevel = '0' and COP0_12_SR_errorLevel = '0' and exceptionStage1 = '0' and writeEnable = '0') then
          if ((COP0_12_SR_interruptMask and COP0_13_CAUSE_interruptPending) > 0) then
             irqTrigger <= '1';
          end if;
@@ -465,11 +500,12 @@ begin
    end process;
 
    process (clk93)
-      variable mode        : unsigned(1 downto 0); 
       variable nextEPC     : unsigned(63 downto 0);
       variable excAddr     : unsigned(63 downto 0);   
       variable excAddrWE   : std_logic;   
       variable tlbRefill   : std_logic;
+      variable xtlbRefill  : std_logic;
+      variable stage3Exc   : std_logic;
    begin
       if (rising_edge(clk93)) then
       
@@ -481,24 +517,22 @@ begin
       
          DISABLE_BOOTCOUNT_INTERN <= DISABLE_BOOTCOUNT;
       
-         if (COP0_12_SR_errorLevel = '1') then
-            eretPC <= COP0_30_EPCERROR;
-         else
-            eretPC <= COP0_14_EPC;
-         end if;
-         
-         tlbRefill := '0';
+         tlbRefill  := '0';
+         xtlbRefill := '0';
          if (not (ce = '1' and stall = 0)) then
-            if ((exception = '1' and tlbMiss3 = '1' and exceptionEXL = '0') or
-                (exception = '0' and exceptionStage1 = '1' and tlbMiss1 = '1' and exceptionStage1EXL = '0')) then
-               tlbRefill := '1';
+            if (exception = '1' and tlbMiss3 = '1' and exceptionEXL = '0') then
+               tlbRefill  := '1';
+               xtlbRefill := exceptionBit64;
+            elsif (exception = '0' and exceptionStage1 = '1' and tlbMiss1 = '1' and exceptionStage1EXL = '0') then
+               tlbRefill  := '1';
+               xtlbRefill := exceptionStage1Bit64;
             end if;
          end if;
 
          if (COP0_12_SR_vectorLocation = '1') then
          
             if (tlbRefill = '1') then
-               if (bit64mode = '1') then
+               if (xtlbRefill = '1') then
                   exceptionPC(31 downto 0) <= x"BFC00280";
                else
                   exceptionPC(31 downto 0) <= x"BFC00200";
@@ -510,7 +544,7 @@ begin
          else
             
             if (tlbRefill = '1') then
-               if (bit64mode = '1') then
+               if (xtlbRefill = '1') then
                   exceptionPC(31 downto 0) <= x"80000080";
                else
                   exceptionPC(31 downto 0) <= x"80000000";
@@ -580,7 +614,7 @@ begin
             COP0_13_CAUSE_interruptPending  <= (others => '0'); 
             COP0_13_CAUSE_coprocessorError  <= (others => '0'); 
             COP0_13_CAUSE_branchDelay       <= ss_in(13)(31);          -- '0'
-            COP0_14_EPC                     <= 32x"0" & ss_in(14)(31 downto 0); -- (others => '0'); will not work for savestates with TLB
+            COP0_14_EPC                     <= unsigned(resize(signed(ss_in(14)(31 downto 0)), 64)); -- (others => '0'); will not work for savestates with TLB
             COP0_16_CONFIG_cacheAlgoKSEG0   <= ss_in(16)(1 downto 0); -- (others => '0'); required for systemtest
             COP0_16_CONFIG_cu               <= (others => '0'); 
             COP0_16_CONFIG_bigEndian        <= '1';
@@ -598,8 +632,6 @@ begin
             
             COP0_LATCH                      <= (others => '0'); 
             
-            bit64mode                       <= '0';
-            
             cop0Written6                    <= 0;
             cop0Written9                    <= 0;
             cop0FirstWrite9                 <= (not loading_savestate) and (not DISABLE_BOOTCOUNT_INTERN);
@@ -614,6 +646,13 @@ begin
             exceptionStage1                 <= '0';
             exceptionEXL                    <= '0';
             exceptionStage1EXL              <= '0';
+            exceptionBit64                  <= '0';
+            exceptionStage1Bit64            <= '0';
+            exceptionStage1Code             <= (others => '0');
+            exceptionStage1Addr             <= (others => '0');
+            stage1Committed                 <= '0';
+            stage1CommittedEXL              <= '0';
+            stage1CommittedBit64            <= '0';
             
          elsif (ce = '1') then
          
@@ -653,7 +692,7 @@ begin
             
             -- linked address
             if (stall = 0 and executeSetLL = '1') then 
-               if (executeLLfromTLB = '1' or bit64mode = '1') then
+               if (executeLLfromTLB = '1' or bit64mode = '1' or COP0_12_SR_errorLevel = '1') then
                   COP0_17_LOADLINKEDADDRESS <= 36x"0" & executeLLAddr(31 downto 4);
                else
                   COP0_17_LOADLINKEDADDRESS <= 39x"0" & executeLLAddr(28 downto 4);
@@ -782,30 +821,17 @@ begin
                   end case;
                      
                end if; -- write enable
-
-               -- eret
-               if (eret = '1' and exception = '0' and exceptionStage1 = '0') then
-                  if (COP0_12_SR_errorLevel = '1') then
-                     COP0_12_SR_errorLevel <= '0';
-                  else
-                     COP0_12_SR_exceptionLevel <= '0';
-                  end if;
-               end if;
-               
-               -- set mode
-               mode := COP0_12_SR_privilegeMode;
-               if (mode > 2) then mode := "10"; end if;
-               if (COP0_12_SR_exceptionLevel = '1') then mode := "00"; end if;
-               if (COP0_12_SR_errorLevel     = '1') then mode := "00"; end if;
-               -- should also switch endian mode, but we don't allow little endian in this CPU implementation!
-               case (mode) is
-                  when "00" => bit64mode <= COP0_12_SR_kernelExtendedAddr;
-                  when "01" => bit64mode <= COP0_12_SR_supervisorAddr;
-                  when "10" => bit64mode <= COP0_12_SR_userExtendedAddr;
-                  when others => null;
-               end case;
                
             end if; -- stall
+
+            -- eret clears ERL (if set) else EXL when leaving stage 3 so target fetch and instruction see post-ERET mode immediately
+            if (eret = '1') then
+               if (COP0_12_SR_errorLevel = '1') then
+                  COP0_12_SR_errorLevel <= '0';
+               else
+                  COP0_12_SR_exceptionLevel <= '0';
+               end if;
+            end if;
             
             if (writeDatacacheTagEna = '1') then
                COP0_28_TAGLO              <= (others => '0');
@@ -814,6 +840,13 @@ begin
             end if;
 
             -- new exception
+            stage3Exc := '0';
+            if (exception = '0' and (stall = 0 or exceptionFPU = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1')) then
+               if (decode_irq = '1' or exceptionFPU = '1' or exception3 = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
+                  stage3Exc := '1';
+               end if;
+            end if;
+
             nextEPC := pcOld1;
             if (isDelaySlot = '1') then
                nextEPC := pcOld1 - 4; -- should this be pcOld2 instead? need to test with exception in branch delay slot after branch in branch delay slot 
@@ -822,77 +855,86 @@ begin
                nextEPC := exceptionPCStore;
             end if;
             if (stall = 0) then
+               stage1Committed <= '0';
                exception       <= '0';
                exceptionStage1 <= '0';
                nextEPC_1       <= nextEPC;
                isDelaySlot_1   <= isDelaySlot;
-               if (exception = '0' and exceptionStage1 = '1') then
+               if (exception = '0' and exceptionStage1 = '1' and stage1Cancel = '0' and stage3Exc = '0') then
+                  stage1Committed                <= '1';
+                  stage1CommittedEXL             <= COP0_12_SR_exceptionLevel;
+                  stage1CommittedBit64           <= bit64mode;
+                  COP0_12_SR_exceptionLevel      <= '1';
                   COP0_13_CAUSE_coprocessorError <= "00";
-                  COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
+                  COP0_13_CAUSE_exceptionCode    <= '0' & exceptionStage1Code;
                   if (exceptionStage1EXL = '0') then
-                     COP0_14_EPC                  <= TLB_Instr_fetchAddrIn;
+                     COP0_14_EPC                  <= exceptionStage1Addr;
                      COP0_13_CAUSE_branchDelay    <= '0';
                      if (nextDelaySlot = '1') then
-                        COP0_14_EPC               <= TLB_Instr_fetchAddrIn - 4;
+                        COP0_14_EPC               <= exceptionStage1Addr - 4;
                         COP0_13_CAUSE_branchDelay <= '1';
                      end if;
                   end if;
                end if;
             end if;
-            
-            if (TLB_ExcInstrRead = '1') then
-               exceptionStage1            <= '1';
-               tlbMiss1                   <= TLB_ExcInstrMiss;
-               if (executeNew = '1' and eret = '1' and exception = '0' and COP0_12_SR_errorLevel = '0') then
-                  exceptionStage1EXL      <= '0';
+
+            if (fetchAdEL = '1' and stage3Exc = '0') then
+               exceptionStage1      <= '1';
+               exceptionStage1Code  <= x"4";
+               exceptionStage1Addr  <= TLB_instrAddrIn;
+               tlbMiss1             <= '0';
+               if (eret = '1' and COP0_12_SR_errorLevel = '0') then
+                  exceptionStage1EXL <= '0';
                else
-                  exceptionStage1EXL      <= COP0_12_SR_exceptionLevel;
+                  exceptionStage1EXL <= COP0_12_SR_exceptionLevel;
                end if;
-               COP0_12_SR_exceptionLevel  <= '1';
+               exceptionStage1Bit64 <= '0';
             end if;
-            
-            if (exception = '0') then
-               if (stall = 0 or exceptionFPU = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
-               
-                  tlbMiss3 <= '0';
-               
-                  if (decode_irq = '1' or exceptionFPU = '1' or exception3 = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
-                  
-                     exception <= '1';
-                     if (exceptionStage1 = '1') then
-                        exceptionEXL <= exceptionStage1EXL;
-                     else
-                        exceptionEXL <= COP0_12_SR_exceptionLevel;
-                     end if;
-                     COP0_12_SR_exceptionLevel   <= '1';
-                     COP0_13_CAUSE_coprocessorError <= "00";
-                     if (decode_irq = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= (others => '0');
-                     elsif (exceptionFPU = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"F";
-                     elsif (TLB_ExcDataRead = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
-                        tlbMiss3 <= TLB_ExcDataMiss;
-                     elsif (TLB_ExcDataWrite = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"3";
-                        tlbMiss3 <= TLB_ExcDataMiss;
-                     elsif (TLB_ExcDataDirty = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & x"1";
-                     elsif (exception3 = '1') then
-                        COP0_13_CAUSE_exceptionCode    <= '0' & exceptionCode_3;
-                        COP0_13_CAUSE_coprocessorError <= exception_COP;
-                     else
-                        COP0_13_CAUSE_exceptionCode <= '0' & exceptionCode_1;
-                     end if;
-                  
-                  end if;
+
+            if (TLB_ExcInstrRead = '1') then
+               exceptionStage1      <= '1';
+               exceptionStage1Code  <= x"2";
+               exceptionStage1Addr  <= TLB_Instr_fetchAddrIn;
+               tlbMiss1             <= TLB_ExcInstrMiss;
+               exceptionStage1EXL   <= COP0_12_SR_exceptionLevel;
+               exceptionStage1Bit64 <= bit64mode;
+            end if;
+
+            if (stage3Exc = '1') then
+               tlbMiss3                    <= '0';
+               exception                   <= '1';
+               stage1Committed             <= '0';
+               if (stage1Committed = '1' and stall > 0) then
+                  exceptionEXL             <= stage1CommittedEXL;
+                  exceptionBit64           <= stage1CommittedBit64;
+               else
+                  exceptionEXL             <= COP0_12_SR_exceptionLevel;
+                  exceptionBit64           <= bit64mode;
+               end if;
+               COP0_12_SR_exceptionLevel   <= '1';
+               COP0_13_CAUSE_coprocessorError <= "00";
+               if (decode_irq = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= (others => '0');
+               elsif (exceptionFPU = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= '0' & x"F";
+               elsif (TLB_ExcDataRead = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
+                  tlbMiss3 <= TLB_ExcDataMiss;
+               elsif (TLB_ExcDataWrite = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= '0' & x"3";
+                  tlbMiss3 <= TLB_ExcDataMiss;
+               elsif (TLB_ExcDataDirty = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= '0' & x"1";
+               else
+                  COP0_13_CAUSE_exceptionCode    <= '0' & exceptionCode_3;
+                  COP0_13_CAUSE_coprocessorError <= exception_COP;
                end if;
             end if;
-            
+
             -- addr exception
             excAddrWE := '0';
             excAddr   := TLB_dataAddrIn; -- unmodified mem address
-            
+
             if (exception3 = '1' and (exceptionCode_3 = x"4" or exceptionCode_3 = x"5")) then
                excAddrWE := '1';
                if (exceptionNewPC = '1') then
@@ -904,10 +946,10 @@ begin
                excAddrWE := '1';
                excAddr   := TLB_Data_fetchAddrIn;
             end if;
-            
-            if (TLB_ExcInstrRead = '1') then
+
+            if (stall = 0 and stage1Committed = '1' and stage3Exc = '0') then
                excAddrWE := '1';
-               excAddr   := TLB_Instr_fetchAddrIn; 
+               excAddr   := exceptionStage1Addr;
             end if;
 
             if (excAddrWE = '1') then
