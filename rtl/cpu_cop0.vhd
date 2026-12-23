@@ -60,6 +60,7 @@ entity cpu_cop0 is
       bit64region             : out std_logic;
       eretBit64region         : out std_logic;
       errorLevel              : out std_logic;
+      kseg0Cached             : out std_logic;
                               
       writeEnable             : in  std_logic;
       regIndex                : in  unsigned(4 downto 0);
@@ -163,8 +164,8 @@ architecture arch of cpu_cop0 is
    signal COP0_13_CAUSE_coprocessorError  : unsigned(1 downto 0) := (others => '0'); 
    signal COP0_13_CAUSE_branchDelay       : std_logic := '0';
    signal COP0_14_EPC                     : unsigned(63 downto 0) := (others => '0'); 
-   signal COP0_16_CONFIG_cacheAlgoKSEG0   : unsigned(1 downto 0) := (others => '0'); 
-   signal COP0_16_CONFIG_cu               : unsigned(1 downto 0) := (others => '0'); 
+   signal COP0_16_CONFIG_cacheAlgoKSEG0   : unsigned(2 downto 0) := "011";
+   signal COP0_16_CONFIG_cu               : std_logic := '0';
    signal COP0_16_CONFIG_bigEndian        : std_logic := '0';
    signal COP0_16_CONFIG_sysadWBPattern   : unsigned(3 downto 0) := (others => '0'); 
    signal COP0_16_CONFIG_systemClockRatio : unsigned(2 downto 0) := (others => '0'); 
@@ -366,6 +367,7 @@ begin
    bit64region       <= bit64mode;
    eretBit64region   <= COP0_12_SR_kernelExtendedAddr when (COP0_12_SR_errorLevel = '1' and COP0_12_SR_exceptionLevel = '1') else baseBit64;
    errorLevel        <= COP0_12_SR_errorLevel;
+   kseg0Cached       <= '0' when (COP0_16_CONFIG_cacheAlgoKSEG0 = "010") else '1';
 
    eretPC <= COP0_30_EPCERROR when (COP0_12_SR_errorLevel = '1') else COP0_14_EPC;
    
@@ -466,8 +468,8 @@ begin
          when 15 => readValue(11 downto 0) <= x"B22"; -- COP0_15_COPREVISION
          
          when 16 =>
-            readValue(1 downto 0)   <= COP0_16_CONFIG_cacheAlgoKSEG0;
-            readValue(3 downto 2)   <= COP0_16_CONFIG_cu;   
+            readValue(2 downto 0)   <= COP0_16_CONFIG_cacheAlgoKSEG0;
+            readValue(3)            <= COP0_16_CONFIG_cu;
             readValue(14 downto 4)  <= "11001000110";
             readValue(15)           <= COP0_16_CONFIG_bigEndian;
             readValue(23 downto 16) <= "00000110"; 
@@ -614,8 +616,8 @@ begin
             COP0_13_CAUSE_coprocessorError  <= (others => '0'); 
             COP0_13_CAUSE_branchDelay       <= ss_in(13)(31);          -- '0'
             COP0_14_EPC                     <= unsigned(resize(signed(ss_in(14)(31 downto 0)), 64)); -- (others => '0'); will not work for savestates with TLB
-            COP0_16_CONFIG_cacheAlgoKSEG0   <= ss_in(16)(1 downto 0); -- (others => '0'); required for systemtest
-            COP0_16_CONFIG_cu               <= (others => '0'); 
+            COP0_16_CONFIG_cacheAlgoKSEG0   <= ss_in(16)(2 downto 0);
+            COP0_16_CONFIG_cu               <= ss_in(16)(3);
             COP0_16_CONFIG_bigEndian        <= '1';
             COP0_16_CONFIG_sysadWBPattern   <= (others => '0'); 
             COP0_16_CONFIG_systemClockRatio <= (others => '1'); 
@@ -798,8 +800,8 @@ begin
                         when 14 => COP0_14_EPC <= writeValue;
                         
                         when 16 =>
-                           COP0_16_CONFIG_cacheAlgoKSEG0 <= writeValue(1 downto 0);
-                           COP0_16_CONFIG_cu             <= writeValue(3 downto 2);   
+                           COP0_16_CONFIG_cacheAlgoKSEG0 <= writeValue(2 downto 0);
+                           COP0_16_CONFIG_cu             <= writeValue(3);
                            COP0_16_CONFIG_bigEndian      <= writeValue(15);
                            COP0_16_CONFIG_sysadWBPattern <= writeValue(27 downto 24); 
                            --COP0_16_CONFIG_systemClockRatio <= writeValue(30 downto 28); -- read only
@@ -1357,7 +1359,7 @@ begin
             end loop;
             
             ss_in(12)(31 downto 0) <= x"3450FF04"; --cop12
-            ss_in(16)(31 downto 0) <= x"7006E460"; --cop16
+            ss_in(16)(31 downto 0) <= x"7006E463"; --cop16
             
          elsif (SS_wren_CPU = '1' and SS_Adr >= 64 and SS_Adr < 96) then
             ss_in(to_integer(SS_Adr(4 downto 0))) <= unsigned(SS_DataWrite);
@@ -1431,8 +1433,8 @@ begin
    cop0_export(14)               <= COP0_14_EPC;
    cop0_export(15)(11 downto 0)  <= x"B22";
    
-   cop0_export(16)(1 downto 0)   <= COP0_16_CONFIG_cacheAlgoKSEG0;
-   cop0_export(16)(3 downto 2)   <= COP0_16_CONFIG_cu;   
+   cop0_export(16)(2 downto 0)   <= COP0_16_CONFIG_cacheAlgoKSEG0;
+   cop0_export(16)(3)            <= COP0_16_CONFIG_cu;
    cop0_export(16)(14 downto 4)  <= "11001000110";
    cop0_export(16)(15)           <= COP0_16_CONFIG_bigEndian;
    cop0_export(16)(23 downto 16) <= "00000110"; 

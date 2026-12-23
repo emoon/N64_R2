@@ -78,14 +78,15 @@ architecture arch of cpu is
 
    procedure decode_segment
    (
-      addr      : in  unsigned(63 downto 0);
-      priv      : in  unsigned(1 downto 0);
-      is64      : in  std_logic;
-      erl       : in  std_logic;
-      tlbMapped : out std_logic;
-      cached    : out std_logic;
-      full32    : out std_logic;
-      unused    : out std_logic
+      addr        : in  unsigned(63 downto 0);
+      priv        : in  unsigned(1 downto 0);
+      is64        : in  std_logic;
+      erl         : in  std_logic;
+      kseg0Cached : in  std_logic;
+      tlbMapped   : out std_logic;
+      cached      : out std_logic;
+      full32      : out std_logic;
+      unused      : out std_logic
    ) is
       constant ZERO33 : unsigned(32 downto 0) := (others => '0');
       constant ONES33 : unsigned(32 downto 0) := (others => '1');
@@ -166,7 +167,7 @@ architecture arch of cpu is
          case (addr(30 downto 29)) is
             when "00" => -- kseg0 / ckseg0
                if (priv = "00") then
-                  cached := '1';
+                  cached := kseg0Cached;
                else
                   unused := '1';
                end if;
@@ -668,6 +669,8 @@ architecture arch of cpu is
    signal bit64region                  : std_logic;
    signal eretBit64region              : std_logic;
    signal errorLevel                   : std_logic;
+   signal kseg0Cached                  : std_logic;
+   signal ops64Enable                  : std_logic;
    signal irqTrigger                   : std_logic;
    signal TLBDone                      : std_logic;
    
@@ -1207,19 +1210,19 @@ begin
    fetchERL           <= '0'               when (eret_active = '1') else
                          errorLevel;
 
-   process (FetchAddr1, FetchAddr2, fetchPrivilegeMode, fetchBit64Mode, fetchERL, privilegeMode, bit64region, errorLevel)
+   process (FetchAddr1, FetchAddr2, fetchPrivilegeMode, fetchBit64Mode, fetchERL, privilegeMode, bit64region, errorLevel, kseg0Cached)
       variable v_tlbMapped : std_logic;
       variable v_cached    : std_logic;
       variable v_full32    : std_logic;
       variable v_unused    : std_logic;
    begin
-      decode_segment(FetchAddr1, fetchPrivilegeMode, fetchBit64Mode, fetchERL, v_tlbMapped, v_cached, v_full32, v_unused);
+      decode_segment(FetchAddr1, fetchPrivilegeMode, fetchBit64Mode, fetchERL, kseg0Cached, v_tlbMapped, v_cached, v_full32, v_unused);
       fetch1_TLBmapped <= v_tlbMapped;
       fetch1_cached    <= v_cached;
       fetch1_full32    <= v_full32;
       fetch1_unused    <= v_unused;
 
-      decode_segment(FetchAddr2, privilegeMode, bit64region, errorLevel, v_tlbMapped, v_cached, v_full32, v_unused);
+      decode_segment(FetchAddr2, privilegeMode, bit64region, errorLevel, kseg0Cached, v_tlbMapped, v_cached, v_full32, v_unused);
       fetch2_TLBmapped <= v_tlbMapped;
       fetch2_cached    <= v_cached;
       fetch2_full32    <= v_full32;
@@ -1399,7 +1402,10 @@ begin
                        (decodeFPUCommandEnable or decodeFPUTransferEnable) when (decRequiresFPUreg2 = '1' and decodeFPUTarget(4 downto 1) = decFPUSource2(4 downto 1)) else
                        '0';
 
+   ops64Enable <= '1' when (privilegeMode = "00" or bit64region = '1') else '0';
+
    process (clk93)
+      variable decode64Op : std_logic;
    begin
       if (rising_edge(clk93)) then
       
@@ -1512,6 +1518,7 @@ begin
                   decodeTLBWI             <= '0';
                   decodeTLBWR             <= '0';
                   decodeTLBP              <= '0';
+                  decode64Op              := '0';
                   
                   -- decoding opcode specific
                   case (to_integer(decOP)) is
@@ -1596,18 +1603,21 @@ begin
                            when 16#14# => -- DSLLV
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTLEFT;
-                              decodeShiftAmountType   <= "10";   
+                              decodeShiftAmountType   <= "10";
+                              decode64Op              := '1';
                   
                            when 16#16# => -- DSRLV
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTRIGHT;
-                              decodeShiftAmountType   <= "10";   
+                              decodeShiftAmountType   <= "10";
+                              decode64Op              := '1';
                               
                            when 16#17# => -- DSRAV
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTRIGHT;
-                              decodeShiftAmountType   <= "10";   
+                              decodeShiftAmountType   <= "10";
                               decodeShiftSigned       <= '1';
+                              decode64Op              := '1';
                               
                            when 16#18# => -- MULT
                               decodecalcMULT <= '1';
@@ -1622,16 +1632,20 @@ begin
                               decodecalcDIVU <= '1';
                               
                            when 16#1C# => -- DMULT
-                              decodecalcDMULT <= '1';                
+                              decodecalcDMULT <= '1';
+                              decode64Op      := '1';
                               
                            when 16#1D# => -- DMULTU
-                              decodecalcDMULTU <= '1';                  
+                              decodecalcDMULTU <= '1';
+                              decode64Op       := '1';
                               
                            when 16#1E# => -- DDIV
-                              decodecalcDDIV <= '1';             
+                              decodecalcDDIV <= '1';
+                              decode64Op     := '1';
                               
                            when 16#1F# => -- DDIVU
                               decodecalcDDIVU <= '1';
+                              decode64Op      := '1';
                               
                            when 16#20# => -- ADD
                               decodeResultWriteEnable <= '1';
@@ -1683,25 +1697,29 @@ begin
                               decodeResultMux         <= RESULTMUX_BIT;
                               decodeBitFuncType       <= BITFUNC_UNSIGNED;
                               
-                           when 16#2C# => -- DADD 
+                           when 16#2C# => -- DADD
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_ADD;
                               decodeExcType           <= EXCTYPE_DADD;
                               decodeExcCode           <= x"C";
+                              decode64Op              := '1';
                   
                            when 16#2D# => -- DADDU
                               decodeResultWriteEnable <= '1';
-                              decodeResultMux         <= RESULTMUX_ADD;  
+                              decodeResultMux         <= RESULTMUX_ADD;
+                              decode64Op              := '1';
                               
                            when 16#2E# => -- DSUB
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SUB;
                               decodeExcType           <= EXCTYPE_DSUB;
                               decodeExcCode           <= x"C";
+                              decode64Op              := '1';
                               
                            when 16#2F# => -- DSUBU
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SUB;
+                              decode64Op              := '1';
                   
                            when 16#30# => -- TGE
                               decodeExcType  <= EXCTYPE_TRAPS0;
@@ -1730,37 +1748,43 @@ begin
                            when 16#38# => -- DSLL
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTLEFT;
-                              decodeShiftAmountType   <= "00"; 
+                              decodeShiftAmountType   <= "00";
+                              decode64Op              := '1';
                   
                            when 16#3A# => -- DSRL
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTRIGHT;
-                              decodeShiftAmountType   <= "00"; 
+                              decodeShiftAmountType   <= "00";
+                              decode64Op              := '1';
                               
                            when 16#3B# => -- DSRA
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTRIGHT;
-                              decodeShiftAmountType   <= "00"; 
+                              decodeShiftAmountType   <= "00";
                               decodeShiftSigned       <= '1';
+                              decode64Op              := '1';
                               
                            when 16#3C# => -- DSLL + 32
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTLEFT;
-                              decodeShiftAmountType   <= "00"; 
+                              decodeShiftAmountType   <= "00";
                               decodeShamt(5)          <= '1';
+                              decode64Op              := '1';
                               
                            when 16#3E# => -- DSRL + 32
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTRIGHT;
-                              decodeShiftAmountType   <= "00"; 
+                              decodeShiftAmountType   <= "00";
                               decodeShamt(5)          <= '1';
+                              decode64Op              := '1';
                               
                            when 16#3F# => -- DSRA + 32
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_SHIFTRIGHT;
-                              decodeShiftAmountType   <= "00"; 
+                              decodeShiftAmountType   <= "00";
                               decodeShamt(5)          <= '1';
                               decodeShiftSigned       <= '1';
+                              decode64Op              := '1';
 
                            when others =>
                               decodeExcType  <= EXCTYPE_DECODE;
@@ -1768,53 +1792,52 @@ begin
                            
                         end case;
   
-                     when 16#01# => 
-                        decodeResultMux      <= RESULTMUX_PC;
-                        decodeTarget         <= to_unsigned(31, 5);
-                        if (decSource2(3) = '1') then -- Traps
-                           case (decSource2(2 downto 0)) is
-                              when 3x"0" => -- TGEI
-                                 decodeExcType  <= EXCTYPE_TRAPIS0;
-                                 decodeExcCode  <= x"D";
-                                 
-                              when 3x"1" => -- TGEIU
-                                 decodeExcType  <= EXCTYPE_TRAPIU0;
-                                 decodeExcCode  <= x"D";
-                                 
-                              when 3x"2" => -- TLTI
-                                 decodeExcType  <= EXCTYPE_TRAPIS1;
-                                 decodeExcCode  <= x"D";
-                                 
-                              when 3x"3" => -- TLTIU
-                                 decodeExcType  <= EXCTYPE_TRAPIU1;
-                                 decodeExcCode  <= x"D";
-                                 
-                              when 3x"4" => -- TEQI
-                                 decodeExcType  <= EXCTYPE_TRAPIE1;
-                                 decodeExcCode  <= x"D";
-                                 
-                              when 3x"6" => -- TNEI
-                                 decodeExcType  <= EXCTYPE_TRAPIE0;
-                                 decodeExcCode  <= x"D";
-                              
-                              when others =>
-                                 decodeExcType  <= EXCTYPE_DECODE;
-                                 decodeExcCode  <= x"A";
-                                 
-                           end case;
-                           
-                        else -- B: BLTZ, BGEZ, BLTZAL, BGEZAL
-                           if (decSource2(4) = '1') then
-                              decodeResultWriteEnable <= '1';
-                           end if;
-                           if (decSource2(0) = '1') then
-                              decodeBranchType     <= BRANCH_BRANCH_BGEZ;
-                           else
-                              decodeBranchType     <= BRANCH_BRANCH_BLTZ;
-                           end if;
-                           decodeBranchLikely      <= decSource2(1);
-                           if (decSource2(1) = '1') then blockIRQ <= '1'; end if;
-                        end if;
+                     when 16#01# => -- REGIMM
+                        case (to_integer(decSource2)) is
+                           when 16#00# | 16#01# | 16#02# | 16#03# |
+                                16#10# | 16#11# | 16#12# | 16#13# => -- BLTZ, BGEZ, BLTZL, BGEZL, BLTZAL, BGEZAL, BLTZALL, BGEZALL
+                              decodeResultMux <= RESULTMUX_PC;
+                              decodeTarget    <= to_unsigned(31, 5);
+                              if (decSource2(4) = '1') then
+                                 decodeResultWriteEnable <= '1';
+                              end if;
+                              if (decSource2(0) = '1') then
+                                 decodeBranchType <= BRANCH_BRANCH_BGEZ;
+                              else
+                                 decodeBranchType <= BRANCH_BRANCH_BLTZ;
+                              end if;
+                              decodeBranchLikely <= decSource2(1);
+                              if (decSource2(1) = '1') then blockIRQ <= '1'; end if;
+
+                           when 16#08# => -- TGEI
+                              decodeExcType <= EXCTYPE_TRAPIS0;
+                              decodeExcCode <= x"D";
+
+                           when 16#09# => -- TGEIU
+                              decodeExcType <= EXCTYPE_TRAPIU0;
+                              decodeExcCode <= x"D";
+
+                           when 16#0A# => -- TLTI
+                              decodeExcType <= EXCTYPE_TRAPIS1;
+                              decodeExcCode <= x"D";
+
+                           when 16#0B# => -- TLTIU
+                              decodeExcType <= EXCTYPE_TRAPIU1;
+                              decodeExcCode <= x"D";
+
+                           when 16#0C# => -- TEQI
+                              decodeExcType <= EXCTYPE_TRAPIE1;
+                              decodeExcCode <= x"D";
+
+                           when 16#0E# => -- TNEI
+                              decodeExcType <= EXCTYPE_TRAPIE0;
+                              decodeExcCode <= x"D";
+
+                           when others =>
+                              decodeExcType <= EXCTYPE_DECODE;
+                              decodeExcCode <= x"A";
+
+                        end case;
                         
                      when 16#02# => -- J
                         decodeBranchType        <= BRANCH_JUMPIMM;
@@ -1888,11 +1911,15 @@ begin
                         else
                            blockIRQ <= '1';
                            if (decSource1(4) = '1') then
-                              case (to_integer(decImmData(5 downto 0))) is
-                                 when 1 => decodeTLBR  <= '1';
-                                 when 2 => decodeTLBWI <= '1';
-                                 when 6 => decodeTLBWR <= '1';
-                                 when 8 => decodeTLBP  <= '1';
+                              case (to_integer(decFunct)) is
+                                 when 16#01# => decodeTLBR  <= '1';
+                                 when 16#02# => decodeTLBWI <= '1';
+                                 when 16#06# => decodeTLBWR <= '1';
+                                 when 16#08# => decodeTLBP  <= '1';
+                                 when 16#10# => -- reserved (only CO funct that raises RI on VR4300i)
+                                    blockIRQ      <= '0';
+                                    decodeExcType <= EXCTYPE_DECODE;
+                                    decodeExcCode <= x"A";
                                  when 16#18# => -- ERET
                                     decodeBranchType <= BRANCH_ERET;
                                     decodeERET       <= '1';
@@ -1909,6 +1936,7 @@ begin
                                  when 1 => -- dmfc0
                                     decodeCOP0ReadEnable  <= '1';
                                     decodeCOP64           <= '1';
+                                    decode64Op            := '1';
 
                                  when 4 => -- mtc0
                                     decodeCOP0WriteEnable <= '1';
@@ -1916,8 +1944,15 @@ begin
                                  when 5 => -- dmtc0
                                     decodeCOP0WriteEnable <= '1';
                                     decodeCOP64           <= '1';
+                                    decode64Op            := '1';
 
-                                 when others => null;
+                                 when 2 | 6 | 8 => -- cfc0, ctc0, bc0 -> NOP on VR4300i
+                                    null;
+
+                                 when others =>
+                                    blockIRQ      <= '0';
+                                    decodeExcType <= EXCTYPE_DECODE;
+                                    decodeExcCode <= x"A";
 
                               end case;
                            end if;
@@ -1942,6 +1977,9 @@ begin
                               decodeBranchLikely <= decSource2(1);
                               if (decSource2(1) = '1') then blockIRQ <= '1'; end if;
                            end if;
+                           if (COP1_enable = '1' and (decSource1(3 downto 0) = 1 or decSource1(3 downto 0) = 5)) then
+                              decode64Op := '1';
+                           end if;
                         end if;
                         if (COP1_enable = '0' or (decSource1(4) = '0' and decSource1(3 downto 0) > 8)) then
                            decodeExcType           <= EXCTYPE_DECODE;
@@ -1962,12 +2000,17 @@ begin
                               
                               when 1 =>
                                  decodeCOP2ReadEnable <= '1';
-                                 decodeCOP64 <= '1';
+                                 decodeCOP64          <= '1';
+                                 decode64Op           := '1';
                                  
-                              when 4 | 5 | 6 =>
+                              when 4 | 6 =>
                                  decodeCOP2WriteEnable <= '1';
+
+                              when 5 =>
+                                 decodeCOP2WriteEnable <= '1';
+                                 decode64Op            := '1';
                            
-                              when others => 
+                              when others =>
                                  decodeExcType           <= EXCTYPE_DECODE;
                                  decodeExcCode           <= x"A";
                                  decodeExcCOP            <= "10";
@@ -1999,27 +2042,31 @@ begin
                         decodeBranchLikely      <= '1';
                         blockIRQ                <= '1';
                         
-                     when 16#18# => -- DADDI   
+                     when 16#18# => -- DADDI
                         decodeResultWriteEnable <= '1';
                         decodeResultMux         <= RESULTMUX_ADD;
                         decodeUseImmidateValue2 <= '1';
                         decodeExcType           <= EXCTYPE_DADDI;
                         decodeExcCode           <= x"C";
+                        decode64Op              := '1';
             
-                     when 16#19# => -- DADDIU 
+                     when 16#19# => -- DADDIU
                         decodeResultWriteEnable <= '1';
                         decodeResultMux         <= RESULTMUX_ADD;
                         decodeUseImmidateValue2 <= '1';
+                        decode64Op              := '1';
                         
                      when 16#1A# => -- LDL
                         decodeMemReadEnable     <= '1';
                         decodeMem64Bit          <= '1';
                         decodeLoadType          <= LOADTYPE_LEFT64;
+                        decode64Op              := '1';
                
                      when 16#1B# => -- LDR
                         decodeMemReadEnable     <= '1';
                         decodeMem64Bit          <= '1';
                         decodeLoadType          <= LOADTYPE_RIGHT64;
+                        decode64Op              := '1';
          
                      when 16#20# => -- LB
                         decodeMemReadEnable     <= '1';
@@ -2060,6 +2107,7 @@ begin
                         decodeLoadType          <= LOADTYPE_DWORDU;
                         decodeExcType           <= EXCTYPE_ADDRW;
                         decodeExcCode           <= x"4";
+                        decode64Op              := '1';
                         
                      when 16#28# => -- SB
                         decodeMemWriteEnable    <= '1';
@@ -2085,11 +2133,13 @@ begin
                         decodeMemWriteEnable    <= '1';
                         decodeMem64Bit          <= '1';
                         decodeMemWriteType      <= MEMWRITETYPE_SDL;
+                        decode64Op              := '1';
 
                      when 16#2D# => -- SDR
                         decodeMemWriteEnable    <= '1';
                         decodeMem64Bit          <= '1';
                         decodeMemWriteType      <= MEMWRITETYPE_SDR;
+                        decode64Op              := '1';
                         
                      when 16#2E# => -- SWR
                         decodeMemWriteEnable    <= '1';
@@ -2135,17 +2185,15 @@ begin
 
                      when 16#32# => -- LWC2 -> NOP
                         null;
-                        
-                     when 16#33# => -- LWC3 -> NOP
-                        null;
 
-                     when 16#34# => -- LLD 
+                     when 16#34# => -- LLD
                         decodeMemReadEnable     <= '1';
                         decodeMem64Bit          <= '1';
                         decodeLoadType          <= LOADTYPE_QWORD;
                         decodeSetLL             <= '1';
                         decodeExcType           <= EXCTYPE_ADDRD;
                         decodeExcCode           <= x"4";
+                        decode64Op              := '1';
 
                      when 16#35# => -- LDC1 
                         decodeMem64Bit          <= '1';
@@ -2164,7 +2212,8 @@ begin
                         decodeMem64Bit          <= '1';
                         decodeLoadType          <= LOADTYPE_QWORD;
                         decodeExcType           <= EXCTYPE_ADDRD;
-                        decodeExcCode           <= x"4";              
+                        decodeExcCode           <= x"4";
+                        decode64Op              := '1';
                
                      when 16#38# => -- SC
                         decodeResultWriteEnable <= '1';
@@ -2191,11 +2240,8 @@ begin
                         
                      when 16#3A# => -- SWC2 -> NOP
                         null;
-                        
-                     when 16#3B# => -- SWC3 -> NOP
-                        null;
    
-                     when 16#3C# => -- SCD 
+                     when 16#3C# => -- SCD
                         decodeResultWriteEnable <= '1';
                         decodeResultMux         <= RESULTMUX_BIT;
                         decodeBitFuncType       <= BITFUNC_SC;
@@ -2204,6 +2250,7 @@ begin
                         decodeMemWriteType      <= MEMWRITETYPE_DWORD;
                         decodeExcType           <= EXCTYPE_ADDRD;
                         decodeExcCode           <= x"5";
+                        decode64Op              := '1';
                
                      when 16#3D# => -- SDC1 
                         decodeMem64Bit          <= '1';
@@ -2222,12 +2269,36 @@ begin
                         decodeMemWriteType      <= MEMWRITETYPE_DWORD;
                         decodeExcType           <= EXCTYPE_ADDRD;
                         decodeExcCode           <= x"5";
+                        decode64Op              := '1';
                      
                      when others =>
                         decodeExcType  <= EXCTYPE_DECODE;
-                        decodeExcCode  <= x"A";                     
+                        decodeExcCode  <= x"A";
                      
                   end case;
+
+                  if (decode64Op = '1' and ops64Enable = '0') then
+                     decodeResultWriteEnable <= '0';
+                     decodecalcDMULT         <= '0';
+                     decodecalcDMULTU        <= '0';
+                     decodecalcDDIV          <= '0';
+                     decodecalcDDIVU         <= '0';
+                     decodeMemWriteEnable    <= '0';
+                     decodeMemWriteLL        <= '0';
+                     decodeMemReadEnable     <= '0';
+                     decodeMem64Bit          <= '0';
+                     decodeSetLL             <= '0';
+                     decodeCOP0ReadEnable    <= '0';
+                     decodeCOP0WriteEnable   <= '0';
+                     decodeFPUTransferEnable <= '0';
+                     decodeCOP2ReadEnable    <= '0';
+                     decodeCOP2WriteEnable   <= '0';
+                     decodeCOP64             <= '0';
+                     blockIRQ                <= '0';
+                     decodeExcType           <= EXCTYPE_DECODE;
+                     decodeExcCode           <= x"A";
+                     decodeExcCOP            <= "00";
+                  end if;
                   
                   if (irqTrigger = '1' and blockIRQ = '0') then
                      decode_irq <= '1';
@@ -2440,13 +2511,13 @@ begin
    FPU_TransferEna      <= decodeFPUTransferEnable when (exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
 
    -- region check
-   process (calcMemAddr, privilegeMode, bit64region, errorLevel)
+   process (calcMemAddr, privilegeMode, bit64region, errorLevel, kseg0Cached)
       variable v_tlbMapped : std_logic;
       variable v_cached    : std_logic;
       variable v_full32    : std_logic;
       variable v_unused    : std_logic;
    begin
-      decode_segment(calcMemAddr, privilegeMode, bit64region, errorLevel, v_tlbMapped, v_cached, v_full32, v_unused);
+      decode_segment(calcMemAddr, privilegeMode, bit64region, errorLevel, kseg0Cached, v_tlbMapped, v_cached, v_full32, v_unused);
       region_TLBmapped <= v_tlbMapped;
       region_cached    <= v_cached;
       region_full32    <= v_full32;
@@ -3501,6 +3572,7 @@ begin
       bit64region             => bit64region,
       eretBit64region         => eretBit64region,
       errorLevel              => errorLevel,
+      kseg0Cached             => kseg0Cached,
       
       writeEnable             => executeCOP0WriteEnable,
       regIndex                => executeCOP0Register,
