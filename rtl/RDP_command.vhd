@@ -198,6 +198,25 @@ begin
                         settings_poly.YL          <= signed(CommandData(45 downto 32));
                         settings_poly.YM          <= signed(CommandData(29 downto 16));
                         settings_poly.YH          <= signed(CommandData(13 downto  0));
+                        -- Without shade words, real RDP uses the command header word for every shade coefficient
+                        if (CommandData(58) = '0') then
+                           settings_poly.shade_Color_R <= signed(CommandData(63 downto 48)) & signed(CommandData(63 downto 48));
+                           settings_poly.shade_Color_G <= signed(CommandData(47 downto 32)) & signed(CommandData(47 downto 32));
+                           settings_poly.shade_Color_B <= signed(CommandData(31 downto 16)) & signed(CommandData(31 downto 16));
+                           settings_poly.shade_Color_A <= signed(CommandData(15 downto  0)) & signed(CommandData(15 downto  0));
+                           settings_poly.shade_DrDx    <= signed(CommandData(63 downto 48)) & signed(CommandData(63 downto 48));
+                           settings_poly.shade_DgDx    <= signed(CommandData(47 downto 32)) & signed(CommandData(47 downto 32));
+                           settings_poly.shade_DbDx    <= signed(CommandData(31 downto 16)) & signed(CommandData(31 downto 16));
+                           settings_poly.shade_DaDx    <= signed(CommandData(15 downto  0)) & signed(CommandData(15 downto  0));
+                           settings_poly.shade_DrDe    <= signed(CommandData(63 downto 48)) & signed(CommandData(63 downto 48));
+                           settings_poly.shade_DgDe    <= signed(CommandData(47 downto 32)) & signed(CommandData(47 downto 32));
+                           settings_poly.shade_DbDe    <= signed(CommandData(31 downto 16)) & signed(CommandData(31 downto 16));
+                           settings_poly.shade_DaDe    <= signed(CommandData(15 downto  0)) & signed(CommandData(15 downto  0));
+                           settings_poly.shade_DrDy    <= signed(CommandData(63 downto 48)) & signed(CommandData(63 downto 48));
+                           settings_poly.shade_DgDy    <= signed(CommandData(47 downto 32)) & signed(CommandData(47 downto 32));
+                           settings_poly.shade_DbDy    <= signed(CommandData(31 downto 16)) & signed(CommandData(31 downto 16));
+                           settings_poly.shade_DaDy    <= signed(CommandData(15 downto  0)) & signed(CommandData(15 downto  0));
+                        end if;
                         
                      when 6x"24" | 6x"25" => -- texture rectangle
                         state           <= EVALTEXRECTANGLE;  

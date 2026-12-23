@@ -76,12 +76,13 @@ begin
 
          cut(i) <= sum(i)(21 downto 4);
          
-         if (cut(i) < 0) then
+         -- Real RDP wraps to 9 bits before clamping (0x180..0x1FF -> 0x00, 0x100..0x17F -> 0xFF)
+         if (cut(i)(8 downto 7) = "11") then
             corrected_color(i) <= (others => '0');
-         elsif (cut(i) > 511) then
-            corrected_color(i) <= (others => '1');
+         elsif (cut(i)(8) = '1') then
+            corrected_color(i) <= 9x"0FF";
          else
-            corrected_color(i) <= unsigned(cut(i)(8 downto 0));
+            corrected_color(i) <= '0' & unsigned(cut(i)(7 downto 0));
          end if;
    
       end loop;
