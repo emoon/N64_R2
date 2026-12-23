@@ -77,6 +77,8 @@ entity cpu_cop0 is
       
       writeDatacacheTagEna    : in  std_logic;
       writeDatacacheTagValue  : in  unsigned(21 downto 0);
+      writeInstrcacheTagEna   : in  std_logic;
+      writeInstrcacheTagValue : in  unsigned(20 downto 0);
             
       TLBR                    : in  std_logic;
       TLBWI                   : in  std_logic;
@@ -838,6 +840,12 @@ begin
                COP0_28_TAGLO              <= (others => '0');
                COP0_28_TAGLO(7 downto 6)  <= writeDatacacheTagValue(21 downto 20);
                COP0_28_TAGLO(27 downto 8) <= writeDatacacheTagValue(19 downto 0);
+            end if;
+
+            if (writeInstrcacheTagEna = '1') then
+               COP0_28_TAGLO              <= (others => '0');
+               COP0_28_TAGLO(7 downto 6)  <= writeInstrcacheTagValue(20) & '0';
+               COP0_28_TAGLO(27 downto 8) <= writeInstrcacheTagValue(19 downto 0);
             end if;
 
             -- new exception

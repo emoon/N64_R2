@@ -37,10 +37,16 @@ entity cpu_instrcache is
       
       CacheCommandEna   : in  std_logic;
       CacheCommand      : in  unsigned(4 downto 0);
+      CacheCommandIndex : in  unsigned(8 downto 0);
       CacheCommandAddr  : in  unsigned(31 downto 0);
+      CachecommandStall : out std_logic;
+      CachecommandDone  : out std_logic := '0';
       
       TagLo_Valid       : in  std_logic;
       TagLo_Addr        : in  unsigned(19 downto 0);
+
+      writeTagEna       : out std_logic := '0';
+      writeTagValue     : out unsigned(20 downto 0) := (others => '0');
 
       SS_reset          : in  std_logic
    );
@@ -76,17 +82,27 @@ architecture arch of cpu_instrcache is
    (
       IDLE,
       CLEARCACHE,
-      FILL
+      FILL,
+      COMMANDPROCESS,
+      COMMANDDONE
    );
    signal state : tstate := IDLE;
    
-   signal fill_latched : std_logic := '0';
+   signal fill_latched  : std_logic := '0';
+   signal fill_ram_done : std_logic := '0';
+   signal cmd_supported : std_logic;
+   signal cmd_latched   : std_logic := '0';
+   signal cmd_op        : unsigned(4 downto 0) := (others => '0');
+   signal cmd_index     : unsigned(8 downto 0) := (others => '0');
+   signal cmd_addr      : unsigned(31 downto 0) := (others => '0');
    
 begin 
 
    -- use two tag rams, so different fetch paths can be calculated in parallel to improve timing
 
-   read_hit <= read_hit2 when (read_select = '1') else read_hit1;
+   read_hit          <= read_hit2 when (read_select = '1') else read_hit1;
+   cmd_supported     <= '1' when (CacheCommand = 5x"00" or CacheCommand = 5x"04" or CacheCommand = 5x"08" or CacheCommand = 5x"10") else '0';
+   CachecommandStall <= CacheCommandEna and cmd_supported;
 
    ------------------ tags
    itagram1 : entity mem.RamMLAB
@@ -124,7 +140,8 @@ begin
       q          => tag_q_b2
    );
    
-   tag_address_b2 <= std_logic_vector(read_addr2(13 downto 5));
+   tag_address_b2 <= std_logic_vector(cmd_index) when (state = COMMANDPROCESS) else
+                     std_logic_vector(read_addr2(13 downto 5));
    read_hit2      <= '1' when (unsigned(tag_q_b2(19 downto 0)) = read_addrCompare2(31 downto 12) and tag_q_b2(20) = '1') else '0';
 
    --------- data
@@ -180,7 +197,7 @@ begin
       q           => cache_q_b
    );
    
-   cache_address_b <= std_logic_vector(fill_addrTag_sav(13 downto 2))  when (state /= IDLE) else
+   cache_address_b <= std_logic_vector(fill_addrTag_sav(13 downto 2))  when (state = FILL) else
                       std_logic_vector(read_addr2(13 downto 2)) when (read_select = '1') else
                       std_logic_vector(read_addr1(13 downto 2));
    
@@ -191,39 +208,59 @@ begin
       if rising_edge(clk93) then
 
          tag_wren_a  <= '0';
-         fill_done   <= '0';
          ram_request <= '0';
+         if (ce_93 = '1') then
+            fill_done        <= '0';
+            CachecommandDone <= '0';
+            writeTagEna      <= '0';
+         end if;
          
          if (fill_request = '1') then
             fill_latched <= '1';
          end if;
 
+         if (CacheCommandEna = '1' and cmd_supported = '1') then
+            cmd_latched <= '1';
+            cmd_op      <= CacheCommand;
+            cmd_index   <= CacheCommandIndex;
+            cmd_addr    <= CacheCommandAddr;
+         end if;
+
          if (SS_reset = '1') then
-            state          <= CLEARCACHE;
-            tag_data_a     <= (others => '0');
-            tag_address_a  <= (others => '0');
-            tag_wren_a     <= '1';
-            fill_latched   <= '0';
+            state            <= CLEARCACHE;
+            tag_data_a       <= (others => '0');
+            tag_address_a    <= (others => '0');
+            tag_wren_a       <= '1';
+            fill_latched     <= '0';
+            fill_ram_done    <= '0';
+            fill_done        <= '0';
+            cmd_latched      <= '0';
+            CachecommandDone <= '0';
+            writeTagEna      <= '0';
          else
+
+            if (reset_93 = '1') then
+               fill_latched     <= '0';
+               fill_ram_done    <= '0';
+               fill_done        <= '0';
+               cmd_latched      <= '0';
+               CachecommandDone <= '0';
+               writeTagEna      <= '0';
+            end if;
 
             case(state) is
             
                when IDLE =>
                   fill_addrTag_sav <= fill_addrTag(13 downto 0);
-                  if (CacheCommandEna = '1' and (CacheCommand = 5x"00" or CacheCommand = 5x"10")) then
-                     -- HACK!
-                     -- todo: should only clear if tag matches
-                     tag_wren_a     <= '1';
-                     tag_data_a     <= (others => '0');
-                     tag_address_a  <= std_logic_vector(CacheCommandAddr(13 downto 5));
-                  elsif (CacheCommandEna = '1' and CacheCommand = 5x"08") then
-                     tag_wren_a     <= '1';
-                     tag_data_a     <= TagLo_Valid & std_logic_vector(TagLo_Addr(19 downto 0));
-                     tag_address_a  <= std_logic_vector(CacheCommandAddr(13 downto 5));
+                  if (reset_93 = '1') then
+                     null;
+                  elsif ((CacheCommandEna = '1' and cmd_supported = '1') or cmd_latched = '1') then
+                     state       <= COMMANDPROCESS;
+                     cmd_latched <= '0';
                   elsif (fill_request = '1' or fill_latched = '1') then
-                     state          <= FILL;
-                     ram_request    <= '1';
-                     fill_latched   <= '0';
+                     state        <= FILL;
+                     ram_request  <= '1';
+                     fill_latched <= '0';
                   end if;
                   
                when CLEARCACHE =>
@@ -235,12 +272,57 @@ begin
                   end if;
                   
                when FILL =>
-                  if (ram_done = '1') then
-                     state          <= IDLE;
-                     tag_wren_a     <= '1';
-                     tag_data_a     <= '1' & std_logic_vector(fill_addrData(31 downto 12));
-                     tag_address_a  <= std_logic_vector(fill_addrTag_sav(13 downto 5));
-                     fill_done      <= '1'; 
+                  if (reset_93 = '1') then
+                     state         <= IDLE;
+                     fill_ram_done <= '0';
+                  elsif (ram_done = '1' or fill_ram_done = '1') then
+                     if (ce_93 = '1') then
+                        state         <= IDLE;
+                        fill_ram_done <= '0';
+                        tag_wren_a    <= '1';
+                        tag_data_a    <= '1' & std_logic_vector(fill_addrData(31 downto 12));
+                        tag_address_a <= std_logic_vector(fill_addrTag_sav(13 downto 5));
+                        fill_done     <= '1';
+                     else
+                        fill_ram_done <= '1';
+                     end if;
+                  end if;
+
+               when COMMANDPROCESS =>
+                  if (reset_93 = '1') then
+                     state <= IDLE;
+                  elsif (ce_93 = '1') then
+                     state         <= COMMANDDONE;
+                     tag_address_a <= std_logic_vector(cmd_index);
+                     case (cmd_op) is
+                        when 5x"00" => -- icache index invalidate
+                           tag_wren_a     <= '1';
+                           tag_data_a     <= '0' & tag_q_b2(19 downto 0);
+
+                        when 5x"04" => -- icache index load tag
+                           writeTagEna    <= '1';
+                           writeTagValue  <= unsigned(tag_q_b2);
+
+                        when 5x"08" => -- icache index store tag
+                           tag_wren_a     <= '1';
+                           tag_data_a     <= TagLo_Valid & std_logic_vector(TagLo_Addr);
+
+                        when 5x"10" => -- icache hit invalidate
+                           if (tag_q_b2(20) = '1' and unsigned(tag_q_b2(19 downto 0)) = cmd_addr(31 downto 12)) then
+                              tag_wren_a     <= '1';
+                              tag_data_a     <= '0' & tag_q_b2(19 downto 0);
+                           end if;
+
+                        when others => null;
+                     end case;
+                  end if;
+
+               when COMMANDDONE =>
+                  if (reset_93 = '1') then
+                     state <= IDLE;
+                  elsif (ce_93 = '1') then
+                     state            <= IDLE;
+                     CachecommandDone <= '1';
                   end if;
                   
             end case;  

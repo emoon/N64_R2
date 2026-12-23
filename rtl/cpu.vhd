@@ -323,6 +323,8 @@ architecture arch of cpu is
    signal instrcache_data              : std_logic_vector(31 downto 0);
    signal instrcache_fill              : std_logic := '0';
    signal instrcache_fill_done         : std_logic;
+   signal instrcache_CmdStall          : std_logic;
+   signal instrcache_CmdDone           : std_logic;
    signal cache_commandEnableI         : std_logic;
    signal cache_commandEnableD         : std_logic;
    
@@ -401,7 +403,6 @@ architecture arch of cpu is
    signal decodeMemReadEnable          : std_logic := '0';
    signal decodeMem64Bit               : std_logic := '0';
    signal decodeCacheEnable            : std_logic := '0';
-   signal decodeCacheTLBTranslate      : std_logic := '0';
    signal decodeSetLL                  : std_logic := '0';
    signal decodeERET                   : std_logic := '0';
    signal decodeCOP0ReadEnable         : std_logic := '0';
@@ -602,6 +603,7 @@ architecture arch of cpu is
    signal executeICacheEnable          : std_logic := '0';
    signal executeDCacheEnable          : std_logic := '0';
    signal executeCacheCommand          : unsigned(4 downto 0) := (others => '0');
+   signal executeICacheIndex           : unsigned(8 downto 0) := (others => '0');
    signal executeCOP1Target            : unsigned(4 downto 0) := (others => '0');
    signal executeCOP1ReadEnable        : std_logic := '0';
    signal execute_unstallFPUForward    : std_logic := '0';
@@ -700,6 +702,8 @@ architecture arch of cpu is
    
    signal writeDatacacheTagEna         : std_logic;
    signal writeDatacacheTagValue       : unsigned(21 downto 0);
+   signal writeInstrcacheTagEna        : std_logic;
+   signal writeInstrcacheTagValue      : unsigned(20 downto 0);
 
    -- COP1
    signal cop1_stage4_writeEnable      : std_logic := '0';
@@ -1157,7 +1161,7 @@ begin
 --############################### stage 1
 --##############################################################
    
-   cache_commandEnableI <= executeICacheEnable when (stall = 0) else '0';
+   cache_commandEnableI <= executeICacheEnable when (stall = 0 and executeNew = '1' and ce_93 = '1') else '0';
    
    icpu_instrcache : entity work.cpu_instrcache
    port map
@@ -1190,10 +1194,16 @@ begin
       
       CacheCommandEna   => cache_commandEnableI,
       CacheCommand      => executeCacheCommand,
+      CacheCommandIndex => executeICacheIndex,
       CacheCommandAddr  => executeMemAddress,
+      CachecommandStall => instrcache_CmdStall,
+      CachecommandDone  => instrcache_CmdDone,
       
       TagLo_Valid       => TagLo_Valid,
       TagLo_Addr        => TagLo_Addr,
+
+      writeTagEna       => writeInstrcacheTagEna,
+      writeTagValue     => writeInstrcacheTagValue,
                             
       SS_reset          => SS_reset
    );
@@ -1237,8 +1247,12 @@ begin
                      TLB_instrUseCache when (TLB_instrMapped = '1') else
                      fetch_cached;
 
-   FetchAddrTLBMuxed1 <= TLB_instrAddrOutFound when (fetch1_TLBmapped = '1') else FetchAddr1(31 downto 0);
-   FetchAddrTLBMuxed2 <= TLB_instrAddrOutFound when (fetch2_TLBmapped = '1') else FetchAddr2(31 downto 0);
+   FetchAddrTLBMuxed1 <= TLB_instrAddrOutFound   when (fetch1_TLBmapped = '1') else
+                         FetchAddr1(31 downto 0) when (fetch1_full32 = '1') else
+                         "000" & FetchAddr1(28 downto 0);
+   FetchAddrTLBMuxed2 <= TLB_instrAddrOutFound   when (fetch2_TLBmapped = '1') else
+                         FetchAddr2(31 downto 0) when (fetch2_full32 = '1') else
+                         "000" & FetchAddr2(28 downto 0);
 
    fetch1_adel    <= '1' when (exception = '0' and (exceptionStage1 = '0' or eret_active = '1') and (fetch1_unused = '1' or FetchAddr1(1 downto 0) /= "00")) else '0';
    fetch2_adel    <= '1' when (exception = '0' and (fetch2_unused = '1' or FetchAddr2(1 downto 0) /= "00")) else '0';
@@ -1324,14 +1338,16 @@ begin
                useCached_data     <= fetchCache;
                fetchReady         <= '1';
                
+               fill_addrTag <= FetchAddr(31 downto 0);
                if (TLB_instrMapped = '1') then
                   mem1_address <= TLB_instrAddrOutFound;
                   mem1_full32  <= '0';
-                  fill_addrTag <= FetchAddr(31 downto 0);
-               else
+               elsif (fetch_full32 = '1') then
                   mem1_address <= FetchAddr(31 downto 0);
-                  mem1_full32  <= fetch_full32;
-                  fill_addrTag <= FetchAddr(31 downto 0);
+                  mem1_full32  <= '1';
+               else
+                  mem1_address <= "000" & FetchAddr(28 downto 0);
+                  mem1_full32  <= '0';
                end if;
       
                if (fetchAdEL_raw = '1') then
@@ -1504,7 +1520,6 @@ begin
                   decodeMemReadEnable     <= '0';
                   decodeMem64Bit          <= '0';
                   decodeCacheEnable       <= '0';
-                  decodeCacheTLBTranslate <= '0';
                   decodeSetLL             <= '0';
                   decodeERET              <= '0';
                   decodeCOP0ReadEnable    <= '0';
@@ -2152,15 +2167,9 @@ begin
                            decodeExcCOP  <= "00";
                         else
                            decodeCacheEnable       <= '1';
-                           decodeCacheTLBTranslate <= '1';
 
                            case (to_integer(decSource2)) is
-                              when 16#00# | 16#08# | 16#10# => decodeCacheTLBTranslate <= '0';
-                              when others => null;
-                           end case;
-
-                           case (to_integer(decSource2)) is
-                              when 16#00# | 16#01# | 16#05# | 16#08# | 16#09# | 16#0D# | 16#10# | 16#11# | 16#15# | 16#19# => null;
+                              when 16#00# | 16#01# | 16#04# | 16#05# | 16#08# | 16#09# | 16#0D# | 16#10# | 16#11# | 16#15# | 16#19# => null;
                               when others => error_instr <= '1';
                            end case;
                         end if;
@@ -2526,7 +2535,7 @@ begin
    
    EXETLBMapped <= region_TLBmapped;
    
-   EXETLBDataAccess <= decodeMemReadEnable or decodeMemWriteEnable or decodeCacheTLBTranslate or decodeMemWriteLL when (EXETLBMapped = '1' and EXEExceptionMem = '0' and exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
+   EXETLBDataAccess <= decodeMemReadEnable or decodeMemWriteEnable or decodeCacheEnable or decodeMemWriteLL when (EXETLBMapped = '1' and EXEExceptionMem = '0' and exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
 
    ---------------------- load/store ------------------
    
@@ -2773,6 +2782,7 @@ begin
                executeMemReadLastData  <= value2;           
 
                executeLLfromTLB        <= EXETLBDataAccess;
+               executeICacheIndex      <= calcMemAddr(13 downto 5);
                if (EXETLBDataAccess = '1') then
                   executeMemAddress <= TLB_dataAddrOutFound;
                elsif (region_full32 = '1') then
@@ -3286,7 +3296,7 @@ begin
                      COP2Latch <= executeMemReadLastData;
                   end if;
 
-                  if (datacache_CmdStall = '1') then
+                  if (datacache_CmdStall = '1' or instrcache_CmdStall = '1') then
                      stall4 <= '1';
                   end if;
                   
@@ -3298,7 +3308,7 @@ begin
                
             end if; -- stall4Masked
             
-            if (datacache_CmdDone = '1') then
+            if (datacache_CmdDone = '1' or instrcache_CmdDone = '1') then
                stall4        <= '0';
                writebackNew  <= '1';
             end if;
@@ -3589,6 +3599,8 @@ begin
       
       writeDatacacheTagEna    => writeDatacacheTagEna,      
       writeDatacacheTagValue  => writeDatacacheTagValue,
+      writeInstrcacheTagEna   => writeInstrcacheTagEna,
+      writeInstrcacheTagValue => writeInstrcacheTagValue,
             
       TLBR                    => execute_TLBR,  
       TLBWI                   => execute_TLBWI, 
