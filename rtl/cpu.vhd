@@ -222,10 +222,11 @@ architecture arch of cpu is
    -- memory interface
    signal memoryMuxStage4              : std_logic := '0';
    signal mem1_request_latched         : std_logic := '0';
-   signal mem1_cache_latched           : std_logic := '0';
+   signal icache_request_latched       : std_logic := '0';
    
    signal mem_done_1                   : std_logic := '0';
    signal mem_finished_instr           : std_logic := '0';
+   signal mem_finished_icache          : std_logic := '0';
    signal mem_finished_read            : std_logic := '0';
    signal mem_finished_dataRead        : std_logic_vector(63 downto 0);
           
@@ -318,13 +319,22 @@ architecture arch of cpu is
    
    signal fill_addrTag                 : unsigned(31 downto 0) := (others => '0'); 
    signal instrcache_request           : std_logic;
+   signal instrcache_reqAddr           : unsigned(31 downto 0);
    signal instrcache_active            : std_logic := '0';
+   signal instrcache_wb_ena            : std_logic;
+   signal instrcache_wb_addr           : unsigned(31 downto 0);
+   signal instrcache_wb_data           : std_logic_vector(63 downto 0);
    signal instrcache_hit               : std_logic;
    signal instrcache_data              : std_logic_vector(31 downto 0);
    signal instrcache_fill              : std_logic := '0';
    signal instrcache_fill_done         : std_logic;
    signal instrcache_CmdStall          : std_logic;
    signal instrcache_CmdDone           : std_logic;
+   signal instrcache_CmdReload         : std_logic;
+   signal instrcache_CmdRefill         : std_logic;
+   signal instrcache_cmdActive         : std_logic := '0';
+   signal icache_cmd_hit               : std_logic := '0';
+   signal icache_cmd_uncached          : std_logic := '0';
    signal cache_commandEnableI         : std_logic;
    signal cache_commandEnableD         : std_logic;
    
@@ -840,8 +850,9 @@ begin
          
          if (reset_93 = '1') then
          
-            mem1_request_latched  <= '0';
-            writefifo_cnt         <= 0;
+            mem1_request_latched   <= '0';
+            icache_request_latched <= '0';
+            writefifo_cnt          <= 0;
          
          else
          
@@ -856,19 +867,24 @@ begin
                writefifo_cnt <= writefifo_cnt - 1;
             end if;
             
-            -- when stage 4 and stage 1 request at the same time, latch the stage 1 request and insert it into the fifo as soon as possible
-            if (datacache_wb_ena = '1' or mem4_request = '1' or datacache_request = '1') then
-               if (mem1_request = '1' or instrcache_request = '1') then
-                  mem1_request_latched <= '1';
-                  mem1_cache_latched   <= instrcache_request;
-               end if;            
+            -- latch lower-priority requests; the serviced branch below clears the latch
+            if (instrcache_request = '1') then
+               icache_request_latched <= '1';
+            end if;
+            if (mem1_request = '1') then
+               mem1_request_latched <= '1';
             end if;
 
             -- only 1 action from stage 4 can be active at any time
-            if (datacache_wb_ena = '1') then
+            if (datacache_wb_ena = '1' or instrcache_wb_ena = '1') then
                writefifo_wr                 <= '1';
-               writefifo_Din( 63 downto  0) <= datacache_wb_data;
-               writefifo_Din( 95 downto 64) <= std_logic_vector(datacache_wb_addr);
+               if (datacache_wb_ena = '1') then
+                  writefifo_Din( 63 downto  0) <= datacache_wb_data;
+                  writefifo_Din( 95 downto 64) <= std_logic_vector(datacache_wb_addr);
+               else
+                  writefifo_Din( 63 downto  0) <= instrcache_wb_data;
+                  writefifo_Din( 95 downto 64) <= std_logic_vector(instrcache_wb_addr);
+               end if;
                writefifo_Din(103 downto 96) <= x"FF";
                writefifo_Din(104)           <= '1';
                writefifo_Din(105)           <= '0';
@@ -893,35 +909,33 @@ begin
                if (datacache_request = '1') then
                   writefifo_Din( 95 downto 64) <= std_logic_vector(datacache_reqAddr(31 downto 4)) & "0000";
                end if;
-            elsif (mem1_request = '1' or instrcache_request = '1') then
+            elsif (instrcache_request = '1' or icache_request_latched = '1') then
+               icache_request_latched       <= '0';
                writefifo_wr                 <= '1';
-               writefifo_Din( 95 downto 64) <= mem1_phys;
+               writefifo_Din( 95 downto 64) <= std_logic_vector(instrcache_reqAddr(31 downto 5)) & "00000";
                writefifo_Din(104)           <= '0';
                writefifo_Din(105)           <= '1';
                writefifo_Din(106)           <= '0';
-               writefifo_Din(107)           <= instrcache_request;
-               if (instrcache_request = '1') then
-                  writefifo_Din( 95 downto 64) <= mem1_phys(31 downto 5) & "00000";
-               end if;
-            elsif (mem1_request_latched = '1') then
+               writefifo_Din(107)           <= '1';
+            elsif (mem1_request = '1' or mem1_request_latched = '1') then
                mem1_request_latched         <= '0';
                writefifo_wr                 <= '1';
                writefifo_Din( 95 downto 64) <= mem1_phys;
                writefifo_Din(104)           <= '0';
                writefifo_Din(105)           <= '1';
                writefifo_Din(106)           <= '0';
-               writefifo_Din(107)           <= mem1_cache_latched;
-               if (mem1_cache_latched = '1') then
-                  writefifo_Din( 95 downto 64) <= mem1_phys(31 downto 5) & "00000";
-               end if;
+               writefifo_Din(107)           <= '0';
             end if;
             
             mem_finished_dataRead <= mem_dataRead;
             mem_finished_instr    <= '0';
+            mem_finished_icache   <= '0';
             mem_finished_read     <= '0';
             mem_done_1            <= mem_done;
             if (mem_done = '1' and mem_done_1 = '0') then
-               if (memoryMuxStage4 = '1') then
+               if (instrcache_active = '1') then
+                  mem_finished_icache <= '1';
+               elsif (memoryMuxStage4 = '1') then
                   if (mem_rnw = '1') then
                      mem_finished_read <= '1';
                   end if;
@@ -966,6 +980,8 @@ begin
          
             memoryMuxStage4       <= '0'; 
             memstate              <= MEMSTATE_IDLE;
+            datacache_active      <= '0';
+            instrcache_active     <= '0';
          
          else
             
@@ -1171,13 +1187,19 @@ begin
       clk2x             => clk2x,
       reset_93          => reset_93,
       ce_93             => ce_93,
+      fifo_block        => writefifo_block,
       
       ram_request       => instrcache_request,
+      ram_reqAddr       => instrcache_reqAddr,
       ram_active        => instrcache_active,
       ram_grant         => rdram_granted2X,
-      ram_done          => mem_finished_instr,
+      ram_done          => mem_finished_icache,
       ddr3_DOUT         => ddr3_DOUT,      
       ddr3_DOUT_READY   => ddr3_DOUT_READY,
+
+      writeback_ena     => instrcache_wb_ena,
+      writeback_addr    => instrcache_wb_addr,
+      writeback_data    => instrcache_wb_data,
       
       read_select       => FetchAddrSelect,
       read_addr1        => FetchAddr1(31 downto 0),
@@ -1192,12 +1214,14 @@ begin
       fill_addrTag      => fill_addrTag,
       fill_done         => instrcache_fill_done,
       
-      CacheCommandEna   => cache_commandEnableI,
-      CacheCommand      => executeCacheCommand,
-      CacheCommandIndex => executeICacheIndex,
-      CacheCommandAddr  => executeMemAddress,
-      CachecommandStall => instrcache_CmdStall,
-      CachecommandDone  => instrcache_CmdDone,
+      CacheCommandEna    => cache_commandEnableI,
+      CacheCommand       => executeCacheCommand,
+      CacheCommandIndex  => executeICacheIndex,
+      CacheCommandAddr   => executeMemAddress,
+      CachecommandStall  => instrcache_CmdStall,
+      CachecommandDone   => instrcache_CmdDone,
+      CachecommandReload => instrcache_CmdReload,
+      CachecommandRefill => instrcache_CmdRefill,
       
       TagLo_Valid       => TagLo_Valid,
       TagLo_Addr        => TagLo_Addr,
@@ -1282,17 +1306,24 @@ begin
                fill_addrTag   <= unsigned(ss_in(0)(31 downto 0));
                PC             <= unsigned(ss_in(0)); -- x"FFFFFFFFBFC00000";                    
             end if;
-            stall1          <= '1';
-            fetchAdEL_stall <= '0';
-            mem1_full32     <= '0';
-            fetchReady      <= '1';
-            useCached_data  <= '0';
-            opcode0         <= (others => '0'); --unsigned(ss_in(14));
+            stall1               <= '1';
+            fetchAdEL_stall      <= '0';
+            mem1_full32          <= '0';
+            fetchReady           <= '1';
+            useCached_data       <= '0';
+            instrcache_cmdActive <= '0';
+            icache_cmd_hit       <= '0';
+            icache_cmd_uncached  <= '0';
+            opcode0              <= (others => '0'); --unsigned(ss_in(14));
          
          elsif (ce_93 = '1') then
 
             if (stall = 0) then
                fetchReady <= '0';
+            end if;
+
+            if (instrcache_CmdStall = '1') then
+               instrcache_cmdActive <= '1';
             end if;
             
             cacheHitLast <= instrcache_hit;
@@ -1325,6 +1356,8 @@ begin
                      useCached_data  <= TLB_instrUseCache;
                      if (TLB_instrUseCache = '1') then
                         instrcache_fill <= '1';
+                     elsif (instrcache_cmdActive = '1' and instrcache_CmdDone = '0') then
+                        icache_cmd_uncached <= '1';
                      else
                         mem1_request    <= '1';
                      end if;
@@ -1361,12 +1394,35 @@ begin
                   if (instrcache_hit = '0') then
                      instrcache_fill    <= '1';
                      stall1             <= '1';
+                  elsif (instrcache_CmdStall = '1') then
+                     icache_cmd_hit     <= '1';
                   end if;
                else
-                  mem1_request    <= '1';
+                  if (instrcache_CmdStall = '1' or (instrcache_cmdActive = '1' and instrcache_CmdDone = '0')) then
+                     icache_cmd_uncached <= '1';
+                  else
+                     mem1_request    <= '1';
+                  end if;
                   stall1          <= '1';     
                end  if;  
                
+            end if;
+
+            if (instrcache_CmdDone = '1') then
+               instrcache_cmdActive <= '0';
+               icache_cmd_hit       <= '0';
+               icache_cmd_uncached  <= '0';
+               if (icache_cmd_hit = '1') then
+                  if (instrcache_CmdReload = '1') then
+                     opcode0 <= unsigned(instrcache_data);
+                  elsif (instrcache_CmdRefill = '1') then
+                     instrcache_fill <= '1';
+                     useCached_data  <= '1';
+                     stall1          <= '1';
+                  end if;
+               elsif (icache_cmd_uncached = '1') then
+                  mem1_request <= '1';
+               end if;
             end if;
               
          end if;
@@ -2169,7 +2225,7 @@ begin
                            decodeCacheEnable       <= '1';
 
                            case (to_integer(decSource2)) is
-                              when 16#00# | 16#01# | 16#04# | 16#05# | 16#08# | 16#09# | 16#0D# | 16#10# | 16#11# | 16#15# | 16#19# => null;
+                              when 16#00# | 16#01# | 16#04# | 16#05# | 16#08# | 16#09# | 16#0D# | 16#10# | 16#11# | 16#14# | 16#15# | 16#18# | 16#19# => null;
                               when others => error_instr <= '1';
                            end case;
                         end if;
