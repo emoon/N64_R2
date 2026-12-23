@@ -259,7 +259,6 @@ architecture arch of cpu is
    signal exception                    : std_logic;
    signal exceptionStage1              : std_logic;
    signal exceptionNew3                : std_logic := '0';
-   signal exceptionNewPC               : std_logic;
    signal exceptionFPU                 : std_logic;
    signal exception_COP                : unsigned(1 downto 0);
    
@@ -286,9 +285,9 @@ architecture arch of cpu is
   
    signal PCold0                       : unsigned(63 downto 0) := (others => '0');
    signal PCold1                       : unsigned(63 downto 0) := (others => '0');
+   signal PCold2                       : unsigned(63 downto 0) := (others => '0');
    
 -- synthesis translate_off
-   signal PCold2                       : unsigned(63 downto 0) := (others => '0');
    signal PCold3                       : unsigned(63 downto 0) := (others => '0');
    signal PCold4                       : unsigned(63 downto 0) := (others => '0');
    
@@ -468,7 +467,6 @@ architecture arch of cpu is
    (
       EXCTYPE_NONE,
       EXCTYPE_DECODE, 
-      EXCTYPE_PC,
       EXCTYPE_ADDRH,
       EXCTYPE_ADDRW,
       EXCTYPE_ADDRD,
@@ -611,7 +609,6 @@ architecture arch of cpu is
    signal execute_TLBWI                : std_logic := '0';
    signal execute_TLBWR                : std_logic := '0';
    signal execute_TLBP                 : std_logic := '0';
-   signal exceptionAllowDelay          : std_logic := '0';
 
    signal hiloWait                     : integer range 0 to 69;
    
@@ -1566,16 +1563,12 @@ begin
 
                            when 16#08# => -- JR
                               decodeBranchType        <= BRANCH_ALWAYS_REG;
-                              decodeExcType           <= EXCTYPE_PC;
-                              decodeExcCode           <= x"4";
                               
                            when 16#09# => -- JALR
                               decodeResultWriteEnable <= '1';
                               decodeResultMux         <= RESULTMUX_PC;
                               decodeTarget            <= decRD;
                               decodeBranchType        <= BRANCH_ALWAYS_REG;
-                              decodeExcType           <= EXCTYPE_PC;
-                              decodeExcCode           <= x"4";
                               
                            when 16#0C# => -- SYSCALL
                               decodeExcType           <= EXCTYPE_DECODE;
@@ -2361,7 +2354,7 @@ begin
    FetchAddr2 <= PCnext when (exceptionStage1 = '1' and decodeBranchLikely = '1') else
                  PCnextBranch;
    
-   EXECOPBranchDelaySlot <= '0' when (executeIgnoreNext = '1') else
+   EXECOPBranchDelaySlot <= '0' when (exception = '1' or decodeNew = '0' or executeIgnoreNext = '1') else
                             '1' when (decodeBranchType /= BRANCH_OFF and decodeBranchType /= BRANCH_ERET) else
                             '0';
 
@@ -2369,7 +2362,7 @@ begin
    eret_exec    <= eret_active when (stall = 0) else '0';
    stage1Cancel <= '1' when (exception = '0' and decodeNew = '1' and EXEIgnoreNext = '1') else '0';
 
-   EXEBranchdelaySlot <= '0' when (executeIgnoreNext = '1') else
+   EXEBranchdelaySlot <= '0' when (exception = '1' or decodeNew = '0' or executeIgnoreNext = '1') else
                          '1' when (decodeBranchType = BRANCH_ALWAYS_REG) else
                          '1' when (decodeBranchType = BRANCH_JUMPIMM) else
                          '1' when (decodeBranchType = BRANCH_BRANCH_BGEZ and (decodeBranchLikely = '0' or (cmpZero = '1' or cmpNegative = '0')))  else
@@ -2426,7 +2419,6 @@ begin
    exceptionNew3  <= '0' when (exception = '1' or stall > 0 or executeIgnoreNext = '1' or decodeNew = '0') else
                      '1' when (EXEExceptionMem = '1' and (decodeMemReadEnable = '1' or decodeMemWriteEnable = '1' or decodeMemWriteLL = '1' or decodeCacheEnable = '1')) else
                      '1' when (decodeExcType = EXCTYPE_DECODE) else
-                     '1' when (decodeExcType = EXCTYPE_PC      and value1(1 downto 0) > 0) else
                      '1' when (decodeExcType = EXCTYPE_ADD     and (((calcResult_add(31) xor value1(31)) and (calcResult_add(31) xor value2(31))) = '1')) else
                      '1' when (decodeExcType = EXCTYPE_DADD    and (((calcResult_add(63) xor value1(63)) and (calcResult_add(63) xor value2(63))) = '1')) else
                      '1' when (decodeExcType = EXCTYPE_ADDI    and (((calcResult_add(31) xor value1(31)) and (calcResult_add(31) xor decodeImmData(15))) = '1')) else
@@ -2446,8 +2438,6 @@ begin
                      '1' when (decodeExcType = EXCTYPE_TRAPIE0 and calcResult_equal               = '0') else
                      '1' when (decodeExcType = EXCTYPE_TRAPIE1 and calcResult_equal               = '1') else
                      '0';
-    
-   exceptionNewPC <= '1' when (decodeExcType = EXCTYPE_PC and value1(1 downto 0) > 0) else '0';
     
    ---------------------- COP ------------------                  
    FPU_command_ena      <= decodeFPUCommandEnable  when (exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
@@ -2589,6 +2579,7 @@ begin
 
             resultWriteEnable             <= '0';
             executeBranchdelaySlot        <= '0';
+            PCold2                        <= (others => '0');
             executeMemWriteEnable         <= '0';
             executeMemReadEnable          <= '0';
             executeCOP0WriteEnable        <= '0';
@@ -2597,7 +2588,6 @@ begin
             executeSetLL                  <= '0';
             llBit                         <= '0';
             hiloWait                      <= 0;
-            exceptionAllowDelay           <= '0';
             
             hi                            <= unsigned(ss_in(3)); -- (others => '0');
             lo                            <= unsigned(ss_in(4)); -- (others => '0');
@@ -2735,10 +2725,9 @@ begin
                   executeCOP0WriteEnable        <= '0';
                end if;
                   
-               if (decodeNew = '1' and (exception = '0' or exceptionAllowDelay = '1')) then     
+               if (decodeNew = '1' and exception = '0') then
                
                   executeIgnoreNext             <= EXEIgnoreNext;
-                  exceptionAllowDelay           <= '0';
                    
                   if (executeIgnoreNext = '1') then
                   
@@ -2753,9 +2742,9 @@ begin
                   else
                
                      executeNew                    <= '1';
+                     PCold2                        <= PCold1;
                
 -- synthesis translate_off
-                     pcOld2                        <= pcOld1;  
                      opcode2                       <= opcode1;
 -- synthesis translate_on
                             
@@ -2791,10 +2780,6 @@ begin
                      executeCOP64                  <= decodeCOP64;
 
                      executeSetLL                  <= decodeSetLL and (not EXEExceptionMem);
-
-                     if (decodeExcType = EXCTYPE_PC and value1(1 downto 0) > 0) then
-                        exceptionAllowDelay <= '1';
-                     end if;
 
                      if (decodeERET = '1') then
                         llBit <= '0';
@@ -3496,8 +3481,6 @@ begin
       fetchAdEL               => fetchAdEL_exc,
       stage1Cancel            => stage1Cancel,
       exception3              => exceptionNew3,
-      exceptionNewPC          => exceptionNewPC,
-      exceptionPCStore        => value1,
       exceptionFPU            => exceptionFPU,
       exceptionCode_1         => "0000", -- todo
       exceptionCode_3         => exceptionCode_3,
@@ -3505,6 +3488,7 @@ begin
       isDelaySlot             => executeBranchdelaySlot,
       nextDelaySlot           => EXECOPBranchDelaySlot,
       pcOld1                  => PCold1,
+      pcOld2                  => PCold2,
             
       eretPC                  => eretPC,
       exceptionPC             => exceptionPC,

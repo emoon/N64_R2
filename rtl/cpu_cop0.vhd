@@ -37,8 +37,6 @@ entity cpu_cop0 is
       fetchAdEL               : in  std_logic;
       stage1Cancel            : in  std_logic;
       exception3              : in  std_logic;
-      exceptionNewPC          : in  std_logic;
-      exceptionPCStore        : in  unsigned(63 downto 0);
       exceptionFPU            : in  std_logic;
       exceptionCode_1         : in  unsigned(3 downto 0);
       exceptionCode_3         : in  unsigned(3 downto 0);
@@ -46,6 +44,7 @@ entity cpu_cop0 is
       isDelaySlot             : in  std_logic;                   
       nextDelaySlot           : in  std_logic;                   
       pcOld1                  : in  unsigned(63 downto 0);
+      pcOld2                  : in  unsigned(63 downto 0);
                   
       eretPC                  : out unsigned(63 downto 0) := (others => '0');
       exceptionPC             : out unsigned(63 downto 0) := (others => '0');
@@ -849,10 +848,7 @@ begin
 
             nextEPC := pcOld1;
             if (isDelaySlot = '1') then
-               nextEPC := pcOld1 - 4; -- should this be pcOld2 instead? need to test with exception in branch delay slot after branch in branch delay slot 
-            end if;
-            if (exceptionNewPC = '1') then
-               nextEPC := exceptionPCStore;
+               nextEPC := pcOld2;
             end if;
             if (stall = 0) then
                stage1Committed <= '0';
@@ -871,7 +867,7 @@ begin
                      COP0_14_EPC                  <= exceptionStage1Addr;
                      COP0_13_CAUSE_branchDelay    <= '0';
                      if (nextDelaySlot = '1') then
-                        COP0_14_EPC               <= exceptionStage1Addr - 4;
+                        COP0_14_EPC               <= pcOld1;
                         COP0_13_CAUSE_branchDelay <= '1';
                      end if;
                   end if;
@@ -913,9 +909,7 @@ begin
                end if;
                COP0_12_SR_exceptionLevel   <= '1';
                COP0_13_CAUSE_coprocessorError <= "00";
-               if (decode_irq = '1') then
-                  COP0_13_CAUSE_exceptionCode    <= (others => '0');
-               elsif (exceptionFPU = '1') then
+               if (exceptionFPU = '1') then
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"F";
                elsif (TLB_ExcDataRead = '1') then
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
@@ -925,6 +919,8 @@ begin
                   tlbMiss3 <= TLB_ExcDataMiss;
                elsif (TLB_ExcDataDirty = '1') then
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"1";
+               elsif (decode_irq = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= (others => '0');
                else
                   COP0_13_CAUSE_exceptionCode    <= '0' & exceptionCode_3;
                   COP0_13_CAUSE_coprocessorError <= exception_COP;
@@ -937,9 +933,6 @@ begin
 
             if (exception3 = '1' and (exceptionCode_3 = x"4" or exceptionCode_3 = x"5")) then
                excAddrWE := '1';
-               if (exceptionNewPC = '1') then
-                  excAddr := exceptionPCStore;
-               end if;
             end if;
 
             if (TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
@@ -950,6 +943,9 @@ begin
             if (stall = 0 and stage1Committed = '1' and stage3Exc = '0') then
                excAddrWE := '1';
                excAddr   := exceptionStage1Addr;
+               if (exceptionStage1Code = x"4") then
+                  error_exception <= '1';
+               end if;
             end if;
 
             if (excAddrWE = '1') then
