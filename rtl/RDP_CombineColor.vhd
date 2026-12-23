@@ -119,7 +119,7 @@ begin
             when 4 => color_sub2(i) <= 7x"00" & signed(pipeInColor(i));
             when 5 => color_sub2(i) <= x"00" & signed(envcolor(i));
             when 6 => color_sub2(i) <= x"00" & signed(keyCenter(i));
-            when 7 => color_sub2(i) <= 7x"00" & signed(settings_Convert.K4);
+            when 7 => if (settings_Convert.K4(8 downto 7) = "11") then color_sub2(i) <= 7x"7F" & settings_Convert.K4; else color_sub2(i) <= 7x"00" & settings_Convert.K4; end if;
             when others => null;
          end case;    
          
@@ -140,7 +140,7 @@ begin
             when 12 => color_mul(i) <= x"00" & signed(settings_envcolor.env_A);
             when 13 => color_mul(i) <= resize(signed(lod_frac), 16);
             when 14 => color_mul(i) <= x"00" & signed(settings_primcolor.prim_levelFrac);
-            when 15 => color_mul(i) <= 7x"00" & signed(settings_Convert.K5);
+            when 15 => color_mul(i) <= resize(settings_Convert.K5, 16);
             when others => null;
          end case;
          
