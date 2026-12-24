@@ -27,6 +27,8 @@ architecture sim of tb_cpu_cop0 is
    constant REG_CAUSE     : natural := 13;
    constant REG_EPC       : natural := 14;
    constant REG_CONFIG    : natural := 16;
+   constant REG_WATCHLO   : natural := 18;
+   constant REG_WATCHHI   : natural := 19;
    constant REG_XCONTEXT  : natural := 20;
    constant REG_UNUSED_21 : natural := 21;
    constant REG_TAGLO     : natural := 28;
@@ -89,13 +91,22 @@ architecture sim of tb_cpu_cop0 is
    signal TLB_instrUnStall        : std_logic;
    signal TLB_instrAddrOutLookup  : unsigned(31 downto 0);
 
+   signal watchTrigger            : std_logic;
+   signal decode_watch            : std_logic := '0';
+   signal watchCheckAddr          : unsigned(28 downto 0) := (others => '0');
+   signal watchCheckRead          : std_logic := '0';
+   signal watchCheckWrite         : std_logic := '0';
+   signal watchExc3               : std_logic;
+
    signal TLB_dataReq             : std_logic := '0';
    signal TLB_dataIsWrite         : std_logic := '0';
+   signal TLB_dataWatchEnable     : std_logic := '1';
    signal TLB_dataAddrIn          : unsigned(63 downto 0) := (others => '0');
    signal TLB_dataUseCacheLookup  : std_logic;
    signal TLB_dataStall           : std_logic;
    signal TLB_dataUnStall         : std_logic;
    signal TLB_dataAddrOutLookup   : unsigned(31 downto 0);
+   signal error_TLB               : std_logic;
 
    signal SS_reset                : std_logic := '0';
 begin
@@ -113,11 +124,17 @@ begin
          DISABLE_BOOTCOUNT       => '1',
          DISABLE_DTLBMINI        => '0',
          error_exception         => open,
-         error_TLB               => open,
+         error_TLB               => error_TLB,
          irqRequest              => '0',
          irqCartRequest          => '0',
          irqTrigger              => open,
          decode_irq              => '0',
+         watchTrigger            => watchTrigger,
+         decode_watch            => decode_watch,
+         watchCheckAddr          => watchCheckAddr,
+         watchCheckRead          => watchCheckRead,
+         watchCheckWrite         => watchCheckWrite,
+         watchExc3               => watchExc3,
          cop0_export             => open,
          eret                    => eret,
          fetchAdEL               => fetchAdEL,
@@ -176,6 +193,7 @@ begin
          TLB_instrAddrOutLookup  => TLB_instrAddrOutLookup,
          TLB_dataReq             => TLB_dataReq,
          TLB_dataIsWrite         => TLB_dataIsWrite,
+         TLB_dataWatchEnable     => TLB_dataWatchEnable,
          TLB_dataAddrIn          => TLB_dataAddrIn,
          TLB_dataUseCacheFound   => open,
          TLB_dataUseCacheLookup  => TLB_dataUseCacheLookup,
@@ -233,7 +251,12 @@ begin
          TLB_instrAddrIn         <= (others => '0');
          TLB_dataReq             <= '0';
          TLB_dataIsWrite         <= '0';
+         TLB_dataWatchEnable     <= '1';
          TLB_dataAddrIn          <= (others => '0');
+         decode_watch            <= '0';
+         watchCheckAddr          <= (others => '0');
+         watchCheckRead          <= '0';
+         watchCheckWrite         <= '0';
 
          SS_reset <= '1';
          reset    <= '1';
@@ -270,6 +293,61 @@ begin
          regIndex <= to_unsigned(idx, 5);
          settle;
          val := readValue;
+      end procedure;
+
+      procedure exec_tlbwi is
+      begin
+         executeNew <= '1';
+         TLBWI      <= '1';
+         tick;
+         executeNew <= '0';
+         TLBWI      <= '0';
+         tick;
+      end procedure;
+
+      procedure exec_tlbr is
+      begin
+         executeNew <= '1';
+         TLBR       <= '1';
+         tick;
+         executeNew <= '0';
+         TLBR       <= '0';
+      end procedure;
+
+      procedure exec_tlbp(label_str : string) is
+         variable ok : boolean := false;
+      begin
+         executeNew <= '1';
+         TLBP       <= '1';
+         tick;
+         executeNew <= '0';
+         TLBP       <= '0';
+         for i in 1 to 40 loop
+            tick;
+            if TLBDone = '1' then
+               ok := true;
+               exit;
+            end if;
+         end loop;
+         assert ok report label_str & ": TLBP timed out" severity failure;
+      end procedure;
+
+      procedure write_duplicate_tlb_pair(
+         va   : unsigned(63 downto 0);
+         idx0 : natural;
+         idx1 : natural
+      ) is
+      begin
+         cop0_write(REG_STATUS,   x"00000000_00000000");
+         cop0_write(REG_PAGEMASK, x"00000000_00000000");
+         cop0_write(REG_ENTRYHI,  va);
+         cop0_write(REG_ENTRYLO1, x"00000000_00000001"); -- G=1 so entry is Global
+         cop0_write(REG_INDEX,    to_unsigned(idx0, 64));
+         cop0_write(REG_ENTRYLO0, x"00000000_0000A017"); -- PFN 0x280, C=2, D=1, V=1, G=1
+         exec_tlbwi;
+         cop0_write(REG_INDEX,    to_unsigned(idx1, 64));
+         cop0_write(REG_ENTRYLO0, x"00000000_0000A057"); -- PFN 0x281, C=2, D=1, V=1, G=1
+         exec_tlbwi;
       end procedure;
 
       procedure check_u(
@@ -841,6 +919,319 @@ begin
       cop0_write(REG_STATUS, x"00000000_00000010"); -- RE=0, KSU=user
       settle;
       check_bit("G5 statusRE=0 after MTC0", statusRE, '0');
+
+      -- =======================================================================
+      -- Group 6 (#54): TLB_SUPERPAGE_PFN_OR — superpage offset replaces low PFN
+      -- bits via masked OR (no carry, no stuck-1), while TLBR preserves raw PFN.
+      -- =======================================================================
+      reset_dut;
+      cop0_write(REG_STATUS,   x"00000000_00000000");
+      cop0_write(REG_INDEX,    x"00000000_00000000");
+      cop0_write(REG_PAGEMASK, x"00000000_00006000"); -- 16 KiB pages (mask=0x003)
+      cop0_write(REG_ENTRYHI,  x"00000000_00100000"); -- VA 0x0010_0000..0x0010_7FFF
+      -- EntryLo0: unaligned PFN=0x281 (bit 12 set inside 16 KiB offset), C=2 (uncached), D=1, V=1, G=1
+      cop0_write(REG_ENTRYLO0, x"00000000_0000A057");
+      -- EntryLo1: aligned PFN=0x280, C=2 (uncached), D=1, V=1, G=1
+      cop0_write(REG_ENTRYLO1, x"00000000_0000A017");
+      exec_tlbwi;
+
+      -- Verify TLBR preserves raw unmasked PFN 0x281 (el0_pfn_rb=0x281)
+      cop0_write(REG_ENTRYLO0, x"00000000_00000000");
+      exec_tlbr;
+      cop0_read(REG_ENTRYLO0, rval);
+      check_u("G6 TLBR preserves unmasked PFN 0x281", rval(25 downto 6), x"00281");
+
+      -- Verify 4 even subpages (v0..v3 -> 0x0028_0000..0x0028_3000) and odd half (0x0028_0000)
+      run_dtlb_access(x"00000000_00100000", '0', x"FFFFFFFF_80004000", x"FFFFFFFF_80003FFC", '0', exc_vec, had_exc);
+      check_bit("G6 v0 no exc", had_exc, '0');
+      check_u("G6 v0 PA=0x00280000 (masked OR, no stuck bit12)", TLB_dataAddrOutLookup, x"00280000");
+
+      run_dtlb_access(x"00000000_00101000", '0', x"FFFFFFFF_80004004", x"FFFFFFFF_80004000", '0', exc_vec, had_exc);
+      check_bit("G6 v1 no exc", had_exc, '0');
+      check_u("G6 v1 PA=0x00281000 (no carry into bit 13)", TLB_dataAddrOutLookup, x"00281000");
+
+      run_dtlb_access(x"00000000_00102000", '0', x"FFFFFFFF_80004008", x"FFFFFFFF_80004004", '0', exc_vec, had_exc);
+      check_bit("G6 v2 no exc", had_exc, '0');
+      check_u("G6 v2 PA=0x00282000", TLB_dataAddrOutLookup, x"00282000");
+
+      run_dtlb_access(x"00000000_00103000", '0', x"FFFFFFFF_8000400C", x"FFFFFFFF_80004008", '0', exc_vec, had_exc);
+      check_bit("G6 v3 no exc", had_exc, '0');
+      check_u("G6 v3 PA=0x00283000", TLB_dataAddrOutLookup, x"00283000");
+
+      run_dtlb_access(x"00000000_00104000", '0', x"FFFFFFFF_80004010", x"FFFFFFFF_8000400C", '0', exc_vec, had_exc);
+      check_bit("G6 odd half no exc", had_exc, '0');
+      check_u("G6 odd half PA=0x00280000", TLB_dataAddrOutLookup, x"00280000");
+
+      -- ITLB superpage check too
+      run_itlb_fetch(x"00000000_00100004", x"00000000_00100000", '0', exc_vec, had_exc);
+      check_bit("G6 ITLB v0 no exc", had_exc, '0');
+      check_u("G6 ITLB v0 PA=0x00280004", TLB_instrAddrOutLookup, x"00280004");
+
+      run_itlb_fetch(x"00000000_00101004", x"00000000_00101000", '0', exc_vec, had_exc);
+      check_bit("G6 ITLB v1 no exc", had_exc, '0');
+      check_u("G6 ITLB v1 PA=0x00281004", TLB_instrAddrOutLookup, x"00281004");
+
+      -- =======================================================================
+      -- Group 7 (#54): TLB_DUPLICATE_TS — duplicate TLB match sets sticky
+      -- read-only Status.TS (bit 21) on TLBP / DTLB / ITLB (not on TLBWI),
+      -- and TLBP returns combined matching index (0x1 for entries 0 & 1).
+      -- =======================================================================
+      reset_dut;
+      cop0_read(REG_STATUS, rval);
+      check_bit("G7 ts0=0 after reset", rval(21), '0');
+
+      write_duplicate_tlb_pair(x"00000000_00120000", 0, 1);
+
+      -- TLBWI itself must NOT set Status.TS
+      cop0_read(REG_STATUS, rval);
+      check_bit("G7 ts_tlbwi=0 after duplicate TLBWI", rval(21), '0');
+
+      -- Seed Index=0x3F and probe duplicate EntryHi -> Index=0x1, Status.TS=1
+      cop0_write(REG_INDEX, x"00000000_0000003F");
+      exec_tlbp("G7");
+      check_cop0("G7 tlbp_idx=0x00000001", REG_INDEX, x"00000000_00000001");
+      cop0_read(REG_STATUS, rval);
+      check_bit("G7 ts_tlbp=1 after duplicate TLBP", rval(21), '1');
+
+      -- Status.TS must be sticky read-only (MTC0 Status cannot clear bit 21)
+      cop0_write(REG_STATUS, x"00000000_00000000");
+      cop0_read(REG_STATUS, rval);
+      check_bit("G7 ts_after_clr=1 (MTC0 cannot clear Status.TS)", rval(21), '1');
+
+      -- Status.TS=1 must NOT continuously invalidate mini-TLBs: a mapped entry stays cached
+      cop0_write(REG_INDEX,    x"00000000_00000002");
+      cop0_write(REG_PAGEMASK, x"00000000_00000000");
+      cop0_write(REG_ENTRYHI,  x"00000000_00180000");
+      cop0_write(REG_ENTRYLO0, x"00000000_0000A097");
+      cop0_write(REG_ENTRYLO1, x"00000000_00000001");
+      exec_tlbwi;
+      run_dtlb_access(x"00000000_00180000", '0', x"FFFFFFFF_80005100", x"FFFFFFFF_800050FC", '0', exc_vec, had_exc);
+      TLB_dataAddrIn  <= x"00000000_00180000";
+      TLB_dataIsWrite <= '0';
+      TLB_dataReq     <= '1';
+      settle;
+      check_bit("G7 mini-TLB still hits when Status.TS=1", TLB_dataStall, '0');
+      TLB_dataReq <= '0';
+      tick;
+
+      -- Normal single-entry lookup completes early (1 scan cycle on repeat TLB_fetchSource hit,
+      -- not 32) and TLBR preempts active TLBCHECKDUP cleanly in 0 cycles
+      reset_dut;
+      cop0_write(REG_STATUS,   x"00000000_00000000");
+      cop0_write(REG_INDEX,    x"00000000_00000000");
+      cop0_write(REG_PAGEMASK, x"00000000_00000000");
+      cop0_write(REG_ENTRYHI,  x"00000000_001A0000");
+      cop0_write(REG_ENTRYLO0, x"00000000_0000A0D7");
+      cop0_write(REG_ENTRYLO1, x"00000000_00000001");
+      exec_tlbwi;
+      -- Prime TLB_fetchSource=0, then invalidate mini-TLB via TLBWI so the next miss starts at entry 0
+      run_dtlb_access(x"00000000_001A0000", '0', x"FFFFFFFF_80005200", x"FFFFFFFF_800051FC", '0', exc_vec, had_exc);
+      exec_tlbwi;
+      TLB_dataAddrIn  <= x"00000000_001A0000";
+      TLB_dataIsWrite <= '0';
+      TLB_dataReq     <= '1';
+      settle;
+      check_bit("G7 early-exit initial DTLB miss stalls", TLB_dataStall, '1');
+      tick;
+      stall       <= "00001";
+      TLB_dataReq <= '0';
+      probe_ok    := false;
+      for i in 1 to 4 loop
+         tick;
+         if TLB_dataUnStall = '1' then
+            probe_ok := true;
+            exit;
+         end if;
+      end loop;
+      assert probe_ok report "G7 single-entry DTLB lookup must complete early (<=4 cycles, not 32)" severity error;
+      tick;
+      stall <= (others => '0');
+      -- Preempt active TLBCHECKDUP with TLBR immediately (0-cycle preemption, error_TLB=0)
+      cop0_write(REG_ENTRYLO0, x"00000000_00000000");
+      exec_tlbr;
+      check_bit("G7 TLBR preempting TLBCHECKDUP does not raise error_TLB", error_TLB, '0');
+      cop0_read(REG_ENTRYLO0, rval);
+      check_u("G7 TLBR preempting TLBCHECKDUP reads entry 0", rval(25 downto 0), "00" & x"00A0D7");
+
+      -- Reset clears Status.TS; verify direct DTLB duplicate lookup sets Status.TS=1 via background scan
+      reset_dut;
+      write_duplicate_tlb_pair(x"00000000_00140000", 2, 5);
+      run_dtlb_access(x"00000000_00140000", '0', x"FFFFFFFF_80005000", x"FFFFFFFF_80004FFC", '0', exc_vec, had_exc);
+      for i in 1 to 32 loop
+         tick;
+      end loop;
+      cop0_read(REG_STATUS, rval);
+      check_bit("G7 direct DTLB duplicate sets Status.TS=1", rval(21), '1');
+
+      -- Verify direct ITLB duplicate lookup also sets Status.TS=1 via background scan
+      reset_dut;
+      write_duplicate_tlb_pair(x"00000000_00160000", 1, 4);
+      run_itlb_fetch(x"00000000_00160000", x"00000000_0015FFFC", '0', exc_vec, had_exc);
+      for i in 1 to 32 loop
+         tick;
+      end loop;
+      cop0_read(REG_STATUS, rval);
+      check_bit("G7 direct ITLB duplicate sets Status.TS=1", rval(21), '1');
+
+      -- =======================================================================
+      -- Group 8 (#54): COP0_WATCH_LO_HI — WatchLo/WatchHi masks, R/W match on
+      -- 8-byte doubleword, WatchHi ignored, EXL/ERL postponement, and DTLB Watch.
+      -- =======================================================================
+      reset_dut;
+      cop0_write(REG_STATUS, x"00000000_00000000");
+
+      -- 8a. Register masks
+      cop0_write(REG_WATCHLO, x"00000000_FFFFFFFF");
+      cop0_write(REG_WATCHHI, x"00000000_FFFFFFFF");
+      check_cop0("G8a WatchLo mask=0xFFFFFFFB", REG_WATCHLO, x"00000000_FFFFFFFB");
+      check_cop0("G8a WatchHi mask=0x0000000F", REG_WATCHHI, x"00000000_0000000F");
+      cop0_write(REG_WATCHHI, x"00000000_00000000");
+
+      -- 8b. Write-only watch (W=1, R=0) at PA 0x0028_B000
+      cop0_write(REG_WATCHLO, x"00000000_0028B001");
+      watchCheckAddr  <= to_unsigned(16#0028B000# / 8, 29);
+      watchCheckRead  <= '1';
+      watchCheckWrite <= '0';
+      settle;
+      check_bit("G8b r_on_w=0", watchExc3, '0');
+      watchCheckRead  <= '0';
+      watchCheckWrite <= '1';
+      pcOld1          <= x"FFFFFFFF_80006000";
+      settle;
+      check_bit("G8b w_on_w=1", watchExc3, '1');
+      tick;
+      watchCheckWrite <= '0';
+      tick;
+      settle;
+      cop0_read(REG_CAUSE, rval);
+      check_u("G8b w_on_w ExcCode=Watch(23)", rval(6 downto 2), "10111");
+      check_cop0("G8b w_on_w EPC", REG_EPC, x"FFFFFFFF_80006000");
+      check_cop0("G8b Watch leaves BadVAddr untouched", REG_BADVADDR, x"00000000_00000000");
+
+      -- 8c. Read-only watch (R=1, W=0) + WatchHi=1 (ignored on VR4300i)
+      cop0_write(REG_STATUS,  x"00000000_00000000");
+      cop0_write(REG_WATCHHI, x"00000000_00000001");
+      cop0_write(REG_WATCHLO, x"00000000_0028B002");
+      watchCheckAddr  <= to_unsigned(16#0028B004# / 8, 29); -- +4 inside same 8-byte doubleword
+      watchCheckWrite <= '1';
+      watchCheckRead  <= '0';
+      settle;
+      check_bit("G8c w_on_r=0", watchExc3, '0');
+      watchCheckWrite <= '0';
+      watchCheckRead  <= '1';
+      pcOld1          <= x"FFFFFFFF_80006010";
+      settle;
+      check_bit("G8c r4_on_r with WatchHi=1 triggers Watch", watchExc3, '1');
+      tick;
+      watchCheckRead <= '0';
+      tick;
+      settle;
+      cop0_read(REG_CAUSE, rval);
+      check_u("G8c r4_on_r ExcCode=Watch(23)", rval(6 downto 2), "10111");
+
+      -- 8d. EXL=1 postpones Watch until EXL clears; ERL=1 also postpones until ERL clears
+      cop0_write(REG_WATCHHI, x"00000000_00000000");
+      cop0_write(REG_WATCHLO, x"00000000_0028B002");
+      cop0_write(REG_STATUS,  x"00000000_00000002"); -- EXL=1
+      watchCheckAddr <= to_unsigned(16#0028B000# / 8, 29);
+      watchCheckRead <= '1';
+      settle;
+      check_bit("G8d EXL=1 suppresses immediate watchExc3", watchExc3, '0');
+      tick;
+      watchCheckRead <= '0';
+      settle;
+      check_bit("G8d EXL=1 holds watchTrigger=0", watchTrigger, '0');
+      cop0_write(REG_STATUS, x"00000000_00000000"); -- clear EXL
+      settle;
+      check_bit("G8d watchTrigger=1 once EXL cleared", watchTrigger, '1');
+      pcOld1       <= x"FFFFFFFF_80006020";
+      decode_watch <= '1';
+      tick;
+      decode_watch <= '0';
+      tick;
+      settle;
+      cop0_read(REG_CAUSE, rval);
+      check_u("G8d postponed Watch ExcCode=23", rval(6 downto 2), "10111");
+      check_cop0("G8d postponed Watch EPC", REG_EPC, x"FFFFFFFF_80006020");
+      cop0_write(REG_STATUS, x"00000000_00000000");
+      settle;
+      check_bit("G8d watchTrigger cleared after taking Watch", watchTrigger, '0');
+
+      -- ERL=1 also postpones Watch until ERL clears
+      cop0_write(REG_STATUS, x"00000000_00000004"); -- ERL=1, EXL=0
+      watchCheckAddr <= to_unsigned(16#0028B000# / 8, 29);
+      watchCheckRead <= '1';
+      settle;
+      check_bit("G8d ERL=1 suppresses immediate watchExc3", watchExc3, '0');
+      tick;
+      watchCheckRead <= '0';
+      settle;
+      check_bit("G8d ERL=1 holds watchTrigger=0", watchTrigger, '0');
+      cop0_write(REG_STATUS, x"00000000_00000000"); -- clear ERL
+      settle;
+      check_bit("G8d watchTrigger=1 once ERL cleared", watchTrigger, '1');
+      pcOld1       <= x"FFFFFFFF_80006028";
+      decode_watch <= '1';
+      tick;
+      decode_watch <= '0';
+      tick;
+      settle;
+      cop0_read(REG_CAUSE, rval);
+      check_u("G8d ERL-postponed Watch ExcCode=23", rval(6 downto 2), "10111");
+      check_cop0("G8d ERL-postponed Watch EPC", REG_EPC, x"FFFFFFFF_80006028");
+      cop0_write(REG_STATUS, x"00000000_00000000");
+      settle;
+      check_bit("G8d watchTrigger cleared after ERL-postponed Watch", watchTrigger, '0');
+
+      -- 8e. TLB-mapped DTLB Watch (miss path) & WatchEnable=0 suppression (CACHE)
+      cop0_write(REG_WATCHLO,  x"00000000_00000000");
+      cop0_write(REG_PAGEMASK, x"00000000_00000000");
+      cop0_write(REG_ENTRYHI,  x"00000000_00300000");
+      cop0_write(REG_ENTRYLO0, x"00000000_0000A2D7"); -- PFN 0x28B (PA 0x0028B000), C=2, D=1, V=1, G=1
+      cop0_write(REG_ENTRYLO1, x"00000000_00000001");
+      cop0_write(REG_INDEX,    x"00000000_00000000");
+      exec_tlbwi;
+
+      cop0_write(REG_WATCHLO, x"00000000_0028B002"); -- R=1 on PA 0x0028B000
+      TLB_dataWatchEnable <= '1';
+      run_dtlb_access(x"00000000_00300004", '0', x"FFFFFFFF_80006030", x"FFFFFFFF_8000602C", '0', exc_vec, had_exc);
+      check_bit("G8e DTLB Watch raised exception", had_exc, '1');
+      check_u("G8e DTLB Watch uses general vector", exc_vec, x"FFFFFFFF_80000180");
+      cop0_read(REG_CAUSE, rval);
+      check_u("G8e DTLB Watch ExcCode=23", rval(6 downto 2), "10111");
+
+      -- With TLB_dataWatchEnable=0 (e.g. CACHE op), DTLB lookup must NOT trigger Watch
+      cop0_write(REG_STATUS, x"00000000_00000000");
+      TLB_dataWatchEnable <= '0';
+      run_dtlb_access(x"00000000_00300004", '0', x"FFFFFFFF_80006040", x"FFFFFFFF_8000603C", '0', exc_vec, had_exc);
+      check_bit("G8e CACHE (WatchEnable=0) raises no Watch", had_exc, '0');
+      TLB_dataWatchEnable <= '1';
+
+      -- =======================================================================
+      -- Group 9 (#54): COP0_ADEL_SIDE_EFFECTS — shared Context/XContext PTEBase
+      -- matches Real PAL N64 (ctx=0xffffffff80c01720 vs 0xffffffff80800000).
+      -- =======================================================================
+      reset_dut;
+      cop0_write(REG_STATUS,   x"00000000_00000000");
+      cop0_write(REG_ENTRYHI,  x"00000000_1234A055");
+      cop0_write(REG_CONTEXT,  x"FFFFFFFF_80550000");
+      cop0_write(REG_XCONTEXT, x"FFFFFFFF_80AA0000");
+      check_cop0("G9 before_ehi", REG_ENTRYHI, x"00000000_1234A055");
+      check_cop0("G9 before_ctx reflects shared PTEBase from XContext write", REG_CONTEXT, x"FFFFFFFF_80800000");
+      check_cop0("G9 before_xctx", REG_XCONTEXT, x"FFFFFFFE_00000000");
+
+      -- Trigger Stage-3 AdEL at 0xFFFFFFFF_802E4002
+      TLB_dataAddrIn <= x"FFFFFFFF_802E4002";
+      trigger_stage3_exc(x"4", x"FFFFFFFF_80007000", x"FFFFFFFF_80006FFC", '0');
+      check_cop0("G9 after_badv", REG_BADVADDR, x"FFFFFFFF_802E4002");
+      check_cop0("G9 after_ehi",  REG_ENTRYHI,  x"C00000FF_802E4055");
+      check_cop0("G9 after_ctx=0xffffffff80c01720", REG_CONTEXT, x"FFFFFFFF_80C01720");
+      check_cop0("G9 after_xctx", REG_XCONTEXT, x"FFFFFFFF_FFC01720");
+
+      -- Reverse direction: writing Context also updates XContext.PTEBase[63:33]
+      cop0_write(REG_CONTEXT, x"12345678_9A800000");
+      cop0_read(REG_XCONTEXT, rval);
+      check_u("G9 Context write updates XContext.PTEBase[63:33]", rval(63 downto 33), unsigned'(31x"091A2B3C"));
 
       report "tb_cpu_cop0: ALL TESTS PASSED" severity note;
       wait;

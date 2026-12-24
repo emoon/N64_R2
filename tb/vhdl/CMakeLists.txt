@@ -129,6 +129,11 @@ add_ghdl_test(cpu_fpu tb_cpu_fpu WITH_MEM
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_fpu.vhd
 )
 
+add_ghdl_test(cpu_watch_tlb tb_cpu_watch_tlb WITH_MEM
+    ${CPU_RTL_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_watch_tlb.vhd
+)
+
 add_ghdl_test(cpu_re tb_cpu_re WITH_MEM
     ${CPU_RTL_SOURCES}
     ${CMAKE_SOURCE_DIR}/rtl/memorymux.vhd

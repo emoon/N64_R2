@@ -26,6 +26,7 @@ entity cpu_TLB_data is
       TLB_ExcWrite         : out std_logic := '0';
       TLB_ExcDirty         : out std_logic := '0';
       TLB_ExcMiss          : out std_logic := '0';
+      TLB_ExcWatch         : out std_logic := '0';
       
       TLB_fetchReq         : out std_logic := '0';
       TLB_fetchAddrIn      : out unsigned(63 downto 0) := (others => '0');
@@ -33,6 +34,7 @@ entity cpu_TLB_data is
       TLB_fetchExcInvalid  : in  std_logic;
       TLB_fetchExcDirty    : in  std_logic;
       TLB_fetchExcNotFound : in  std_logic;
+      TLB_fetchExcWatch    : in  std_logic := '0';
       TLB_fetchCached      : in  std_logic;
       TLB_fetchDirty       : in  std_logic;
       TLB_fetchSource      : in  unsigned(4 downto 0);
@@ -100,6 +102,7 @@ begin
    TLB_Stall <= TLB_Req when (mini_hit = '0') else '0';
 
    process (clk93)
+      variable v_ok : std_logic;
    begin
       if (rising_edge(clk93)) then
       
@@ -112,6 +115,7 @@ begin
          TLB_ExcWrite <= '0';
          TLB_ExcDirty <= '0';
          TLB_ExcMiss  <= '0';
+         TLB_ExcWatch <= '0';
          
          if (reset = '1') then
          
@@ -142,30 +146,32 @@ begin
                  
                when REQUEST =>
                   if (TLB_fetchDone = '1') then
-                     if (TLB_fetchExcInvalid = '0' and TLB_fetchExcNotFound = '0' and (TLB_fetchExcDirty = '0' or TLB_fetchIsWrite = '0')) then
-                        state         <= IDLE;
-                        TLB_UnStall   <= '1';
+                     v_ok := '0';
+                     if (TLB_fetchExcInvalid = '0' and TLB_fetchExcNotFound = '0' and
+                         (TLB_fetchExcDirty = '0' or TLB_fetchIsWrite = '0') and TLB_fetchExcWatch = '0') then
+                        v_ok := '1';
+                     end if;
+
+                     if (v_ok = '1') then
+                        state                       <= IDLE;
+                        TLB_UnStall                 <= '1';
+                        miniEntries(mini_lru).valid <= '1';
                      else
-                        state         <= EXCEPTION;
+                        state                       <= EXCEPTION;
+                        miniEntries(mini_lru).valid <= '0';
                      end if;
                      TLB_AddrOutLookup  <= TLB_fetchAddrOut;
                      TLB_useCacheLookup <= TLB_fetchCached;
                      TLB_ExcRead        <= (TLB_fetchExcInvalid or TLB_fetchExcNotFound) and (not TLB_fetchIsWrite);
                      TLB_ExcWrite       <= (TLB_fetchExcInvalid or TLB_fetchExcNotFound) and TLB_fetchIsWrite;
                      TLB_ExcMiss        <= TLB_fetchExcNotFound;
+                     TLB_ExcWatch       <= TLB_fetchExcWatch;
                      if (TLB_fetchExcDirty = '1' and TLB_fetchIsWrite = '1') then
                         TLB_ExcDirty <= '1';
                         if (TLB_fetchExcInvalid = '0') then
                            TLB_ExcRead  <= '0';
                            TLB_ExcWrite <= '0';
                         end if;
-                     end if;
-                     
-                     
-                     if (TLB_fetchExcInvalid = '0' and TLB_fetchExcNotFound = '0' and (TLB_fetchExcDirty = '0' or TLB_fetchIsWrite = '0')) then
-                        miniEntries(mini_lru).valid <= '1';
-                     else
-                        miniEntries(mini_lru).valid <= '0';
                      end if;
                      
                      miniEntries(mini_lru).region       <= TLB_fetchAddrIn(63 downto 62);

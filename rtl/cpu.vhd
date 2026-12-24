@@ -403,6 +403,7 @@ architecture arch of cpu is
    signal decodeNew                    : std_logic := '0';
    signal decodeResultWriteEnable      : std_logic := '0';
    signal decode_irq                   : std_logic := '0';
+   signal decode_watch                 : std_logic := '0';
    signal blockIRQ                     : std_logic := '0';
    signal decodeImmData                : unsigned(15 downto 0) := (others => '0');
    signal decodeSource1                : unsigned(4 downto 0) := (others => '0');
@@ -719,6 +720,13 @@ architecture arch of cpu is
    signal kseg0Cached                  : std_logic;
    signal ops64Enable                  : std_logic;
    signal irqTrigger                   : std_logic;
+   signal watchTrigger                 : std_logic;
+   signal watchExc3                    : std_logic;
+   signal stage3_store_active          : std_logic;
+   signal stage3_mem_valid             : std_logic;
+   signal stage3_mem_exc               : std_logic;
+   signal stage3_watch_read            : std_logic;
+   signal stage3_watch_write           : std_logic;
    signal TLBDone                      : std_logic;
    
    signal region_TLBmapped             : std_logic;
@@ -1573,6 +1581,7 @@ begin
             stall2           <= '0';
             decodeNew        <= '0';
             decode_irq       <= '0';
+            decode_watch     <= '0';
             decodeBranchType <= BRANCH_OFF;
             
          elsif (ce_93 = '1') then
@@ -1583,7 +1592,8 @@ begin
             
                if (exception = '1') then
                
-                  decode_irq <= '0';
+                  decode_irq   <= '0';
+                  decode_watch <= '0';
                
                elsif (fetchReady = '1') then
                
@@ -2460,12 +2470,15 @@ begin
                      decodeExcCOP            <= "00";
                   end if;
                   
-                  if (irqTrigger = '1' and blockIRQ = '0') then
+                  if (watchTrigger = '1' and blockIRQ = '0') then
+                     decode_watch <= '1';
+                     decodeNew    <= '0';
+                  elsif (irqTrigger = '1' and blockIRQ = '0') then
                      decode_irq <= '1';
                      decodeNew  <= '0';
                   end if;
                   
-                  if (decode_irq = '1') then
+                  if (decode_irq = '1' or decode_watch = '1') then
                      decodeNew <= '0';
                   end if;
                   
@@ -2836,11 +2849,19 @@ begin
                                      ((TLB_dataUseCacheFound = '1' and stage3_mem_rdram = '1') or TLB_dataStall = '1')) or
                                     (EXETLBDataAccess = '0' and region_cached = '1' and stage3_mem_rdram = '1'))) else '0';
 
-   stage3_cached_store <= '1' when (stage3_data_cached = '1' and
-                                    (decodeMemWriteEnable = '1' or (decodeMemWriteLL = '1' and llBit = '1'))) else '0';
+   stage3_store_active <= decodeMemWriteEnable or (decodeMemWriteLL and llBit);
 
-   stage3_mem_priority <= '1' when (stall = 0 and exception = '0' and decodeNew = '1' and executeIgnoreNext = '0' and
-                                    EXEExceptionMem = '0' and exceptionNew3 = '0' and
+   stage3_cached_store <= stage3_data_cached and stage3_store_active;
+
+   stage3_mem_valid <= '1' when (stall = 0 and exception = '0' and decodeNew = '1' and executeIgnoreNext = '0' and
+                                 EXEExceptionMem = '0' and exceptionNew3 = '0') else '0';
+
+   stage3_mem_exc <= EXEExceptionMem or watchExc3;
+
+   stage3_watch_read  <= stage3_mem_valid and (not TLB_dataStall) and decodeMemReadEnable;
+   stage3_watch_write <= stage3_mem_valid and (not TLB_dataStall) and stage3_store_active;
+
+   stage3_mem_priority <= '1' when (stage3_mem_valid = '1' and watchExc3 = '0' and
                                     (decodeCacheEnable = '1' or stage3_cached_store = '1' or
                                      (stage3_data_cached = '1' and decodeMemReadEnable = '1'))) else '0';
 
@@ -2956,6 +2977,7 @@ begin
                   resultWriteEnable     <= '0';
                   executeMemReadEnable  <= '0';
                   executeMemWriteEnable <= '0';
+                  executeCOP1ReadEnable <= '0';
                   executeICacheEnable   <= '0';
                   executeDCacheEnable   <= '0';
                   executeSetLL          <= '0';
@@ -3028,29 +3050,21 @@ begin
 -- synthesis translate_on
                             
                      -- from calculation
-                     if (decodeTarget = 0 or exceptionNew3 = '1') then
+                     if (decodeTarget = 0 or exceptionNew3 = '1' or watchExc3 = '1') then
                         resultWriteEnable <= '0';
                      else
                         resultWriteEnable <= decodeResultWriteEnable;
                      end if;
                        
-                     executeMemWriteEnable <= '0';
-                     if (EXEExceptionMem = '0') then
-                        if (decodeMemWriteEnable = '1') then
-                           executeMemWriteEnable <= '1';
-                        elsif (decodeMemWriteLL = '1') then
-                           executeMemWriteEnable <= llBit;
-                        end if;
-                     end if;
-                        
+                     executeMemWriteEnable         <= stage3_store_active and (not stage3_mem_exc);
                      executeLoadType               <= decodeLoadType;   
-                     executeMemReadEnable          <= decodeMemReadEnable and (not EXEExceptionMem); 
+                     executeMemReadEnable          <= decodeMemReadEnable and (not stage3_mem_exc); 
    
                      executeCOP0WriteEnable        <= decodeCOP0WriteEnable;     
                      executeCOP0ReadEnable         <= decodeCOP0ReadEnable;      
                      executeCOP0Register           <= decodeCOP0Register;
                      
-                     executeCOP1ReadEnable         <= decodeCOP1ReadEnable and (not EXEExceptionMem);
+                     executeCOP1ReadEnable         <= decodeCOP1ReadEnable and (not stage3_mem_exc);
                      executeCOP1Target             <= decodeSource2;
                      
                      executeCOP2WriteEnable        <= decodeCOP2WriteEnable;     
@@ -3058,11 +3072,11 @@ begin
                      
                      executeCOP64                  <= decodeCOP64;
 
-                     executeSetLL                  <= decodeSetLL and (not EXEExceptionMem);
+                     executeSetLL                  <= decodeSetLL and (not stage3_mem_exc);
 
                      if (decodeERET = '1') then
                         llBit <= '0';
-                     elsif (EXEExceptionMem = '0' and decodeSetLL = '1' and TLB_dataStall = '0') then
+                     elsif (stage3_mem_exc = '0' and decodeSetLL = '1' and TLB_dataStall = '0') then
                         llBit <= '1';
                      end if;
 
@@ -3178,7 +3192,7 @@ begin
                      if (decodehiUpdate = '1') then hi <= value1; end if;
                      if (decodeloUpdate = '1') then lo <= value1; end if;
                      
-                     if ((EXEExceptionMem = '0' and (decodeMemReadEnable = '1' or decodeCacheEnable = '1' or
+                     if ((stage3_mem_exc = '0' and (decodeMemReadEnable = '1' or decodeCacheEnable = '1' or
                           (stage1_fetch_miss = '1' and stage3_cached_store = '1'))) or
                          decodeCOP0ReadEnable = '1' or decodeCOP2ReadEnable = '1') then
                         stall3              <= '1';
@@ -3745,6 +3759,12 @@ begin
       irqCartRequest          => irqCartRequest,
       irqTrigger              => irqTrigger,
       decode_irq              => decode_irq,
+      watchTrigger            => watchTrigger,
+      decode_watch            => decode_watch,
+      watchCheckAddr          => stage3_mem_phys(31 downto 3),
+      watchCheckRead          => stage3_watch_read,
+      watchCheckWrite         => stage3_watch_write,
+      watchExc3               => watchExc3,
 
 -- synthesis translate_off
       cop0_export             => cop0_export,
@@ -3816,6 +3836,7 @@ begin
       
       TLB_dataReq             => EXETLBDataAccess,   
       TLB_dataIsWrite         => decodeMemWriteEnable or decodeMemWriteLL,   
+      TLB_dataWatchEnable     => decodeMemReadEnable or stage3_store_active,
       TLB_dataAddrIn          => TLB_dataAddr,
       TLB_dataUseCacheFound   => TLB_dataUseCacheFound,
       TLB_dataUseCacheLookup  => TLB_dataUseCacheLookup,

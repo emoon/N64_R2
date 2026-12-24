@@ -28,6 +28,12 @@ entity cpu_cop0 is
       irqCartRequest          : in  std_logic;
       irqTrigger              : out std_logic;
       decode_irq              : in  std_logic;
+      watchTrigger            : out std_logic;
+      decode_watch            : in  std_logic := '0';
+      watchCheckAddr          : in  unsigned(28 downto 0) := (others => '0');
+      watchCheckRead          : in  std_logic := '0';
+      watchCheckWrite         : in  std_logic := '0';
+      watchExc3               : out std_logic;
 
 -- synthesis translate_off
       cop0_export             : out tExportRegs := (others => (others => '0'));
@@ -99,6 +105,7 @@ entity cpu_cop0 is
       
       TLB_dataReq             : in  std_logic;
       TLB_dataIsWrite         : in  std_logic;
+      TLB_dataWatchEnable     : in  std_logic := '1';
       TLB_dataAddrIn          : in  unsigned(63 downto 0);
       TLB_dataUseCacheFound   : out std_logic;
       TLB_dataUseCacheLookup  : out std_logic;
@@ -176,7 +183,7 @@ architecture arch of cpu_cop0 is
    signal COP0_17_LOADLINKEDADDRESS       : unsigned(63 downto 0) := (others => '0'); 
    signal COP0_18_WATCHLO                 : unsigned(31 downto 0) := (others => '0');   
    signal COP0_19_WATCHHI                 : unsigned(3 downto 0) := (others => '0');   
-   signal COP0_20_XCONTEXT_PTE            : unsigned(30 downto 0) := (others => '0');
+   -- VR4300i shares PTEBase[63:23] between Context ($4) and XContext ($20); XContext exposes [63:33]
    signal COP0_20_XCONTEXT_Region         : unsigned(1 downto 0) := (others => '0');
    signal COP0_20_XCONTEXT_BadVPN         : unsigned(26 downto 0) := (others => '0');
    signal COP0_26_PARITYERROR             : unsigned(7 downto 0) := (others => '0');  
@@ -202,6 +209,28 @@ architecture arch of cpu_cop0 is
    signal stage1Committed                 : std_logic := '0';
    signal stage1CommittedEXL              : std_logic := '0';
    signal stage1CommittedBit64            : std_logic := '0';
+
+   signal watchMasked                     : std_logic;
+   signal watchHit3                       : std_logic;
+   signal watchPending                    : std_logic := '0';
+   signal TLB_dataStall_i                 : std_logic;
+   signal TLB_dataFetchIsWrite            : std_logic := '0';
+   signal TLB_dataFetchWatchEna           : std_logic := '0';
+   signal TLB_dataWatchHit                : std_logic;
+   signal TLB_fetchExcWatch               : std_logic;
+
+   function watch_matches(
+      addr    : unsigned(28 downto 0);
+      is_rd   : std_logic;
+      is_wr   : std_logic;
+      watchlo : unsigned(31 downto 0)
+   ) return std_logic is
+   begin
+      if (addr = watchlo(31 downto 3) and ((is_rd = '1' and watchlo(1) = '1') or (is_wr = '1' and watchlo(0) = '1'))) then
+         return '1';
+      end if;
+      return '0';
+   end function;
    
    signal nextEPC_1                       : unsigned(63 downto 0) := (others => '0');
    signal isDelaySlot_1                   : std_logic := '0';
@@ -220,7 +249,8 @@ architecture arch of cpu_cop0 is
       TLBIDLE,
       TLBPROBE,
       TLBINSTR,
-      TLBDATA
+      TLBDATA,
+      TLBCHECKDUP
    );
    signal TLBState : tTLBState := TLBIDLE;
    
@@ -230,6 +260,8 @@ architecture arch of cpu_cop0 is
    
    signal TLB_readAddr                    : unsigned(4 downto 0) := (others => '0');
    signal TLB_compareEnd                  : unsigned(4 downto 0) := (others => '0');
+   signal TLB_matchFound                  : std_logic := '0';
+   signal TLB_matchIndex                  : unsigned(4 downto 0) := (others => '0');
    
    signal TLBInvalidate                   : std_logic := '0'; 
    
@@ -303,6 +335,7 @@ architecture arch of cpu_cop0 is
    signal TLB_ExcDataWrite                : std_logic;
    signal TLB_ExcDataDirty                : std_logic;
    signal TLB_ExcDataMiss                 : std_logic;
+   signal TLB_ExcDataWatch                : std_logic;
    
    signal TLB_InstrClearEna               : std_logic;
    signal TLB_InstrClearIndex             : unsigned(4 downto 0);
@@ -382,6 +415,27 @@ begin
    TagLo_Dirty   <= COP0_28_TAGLO(6);
    TagLo_Addr    <= COP0_28_TAGLO(27 downto 8);
    
+   watchMasked <= (stage1CommittedEXL or COP0_12_SR_errorLevel) when (stage1Committed = '1' and stall > 0) else
+                  (COP0_12_SR_exceptionLevel or COP0_12_SR_errorLevel);
+
+   watchHit3   <= watch_matches(watchCheckAddr, watchCheckRead, watchCheckWrite, COP0_18_WATCHLO);
+
+   watchExc3   <= watchHit3 and (not watchMasked);
+
+   TLB_dataWatchHit  <= watch_matches(TLB_fetchAddrOutMasked(31 downto 3),
+                                      (not TLB_dataFetchIsWrite) and TLB_dataFetchWatchEna,
+                                      TLB_dataFetchIsWrite and TLB_dataFetchWatchEna,
+                                      COP0_18_WATCHLO)
+                        when (TLB_fetchExcInvalid = '0' and TLB_fetchExcNotFound = '0' and
+                              (TLB_fetchExcDirty = '0' or TLB_dataFetchIsWrite = '0')) else '0';
+
+   TLB_fetchExcWatch <= TLB_dataWatchHit and (not watchMasked);
+
+   TLB_dataStall     <= TLB_dataStall_i;
+
+   watchTrigger <= '1' when (watchPending = '1' and COP0_12_SR_exceptionLevel = '0' and COP0_12_SR_errorLevel = '0' and
+                             exceptionStage1 = '0' and writeEnable = '0' and eret = '0') else '0';
+
    process (all)
    begin
    
@@ -488,7 +542,7 @@ begin
          when 19 => readValue(3 downto 0) <= COP0_19_WATCHHI;    
          
          when 20 => 
-            readValue(63 downto 33) <= COP0_20_XCONTEXT_PTE;    
+            readValue(63 downto 33) <= COP0_4_CONTEXT_PTE(40 downto 10);    
             readValue(32 downto 31) <= COP0_20_XCONTEXT_Region;    
             readValue(30 downto  4) <= COP0_20_XCONTEXT_BadVPN;    
             
@@ -508,12 +562,14 @@ begin
    end process;
 
    process (clk93)
-      variable nextEPC     : unsigned(63 downto 0);
-      variable excAddr     : unsigned(63 downto 0);   
-      variable excAddrWE   : std_logic;   
-      variable tlbRefill   : std_logic;
-      variable xtlbRefill  : std_logic;
-      variable stage3Exc   : std_logic;
+      variable nextEPC      : unsigned(63 downto 0);
+      variable excAddr      : unsigned(63 downto 0);   
+      variable excAddrWE    : std_logic;   
+      variable tlbRefill    : std_logic;
+      variable xtlbRefill   : std_logic;
+      variable stage3Exc    : std_logic;
+      variable v_matchFound : std_logic;
+      variable v_matchIndex : unsigned(4 downto 0);
    begin
       if (rising_edge(clk93)) then
       
@@ -639,7 +695,6 @@ begin
             COP0_17_LOADLINKEDADDRESS       <= (others => '0'); 
             COP0_18_WATCHLO                 <= (others => '0');   
             COP0_19_WATCHHI                 <= (others => '0');   
-            COP0_20_XCONTEXT_PTE            <= (others => '0');
             COP0_20_XCONTEXT_Region         <= (others => '0');
             COP0_20_XCONTEXT_BadVPN         <= (others => '0');
             COP0_26_PARITYERROR             <= (others => '0');  
@@ -654,6 +709,8 @@ begin
             
             TLBState                        <= TLBIDLE;
             TLBDone                         <= '0';
+            TLB_matchFound                  <= '0';
+            TLB_matchIndex                  <= (others => '0');
             TLB_Instr_fetchReq_saved        <= '0';
             TLB_Data_fetchReq_saved         <= '0';
             tlbMiss1                        <= '0';
@@ -670,6 +727,9 @@ begin
             stage1Committed                 <= '0';
             stage1CommittedEXL              <= '0';
             stage1CommittedBit64            <= '0';
+            watchPending                    <= '0';
+            TLB_dataFetchIsWrite            <= '0';
+            TLB_dataFetchWatchEna           <= '0';
             
          elsif (ce = '1') then
          
@@ -761,7 +821,7 @@ begin
                            COP0_3_ENTRYLO1_valid  <= writeValue(1);          
                            COP0_3_ENTRYLO1_global <= writeValue(0);     
                         
-                        when 4 => COP0_4_CONTEXT_PTE <= writeValue(63 downto 23);
+                        when 4 | 20 => COP0_4_CONTEXT_PTE <= writeValue(63 downto 23);
                         when 5 => COP0_5_PAGEMASK <= writeValue(24 downto 13);
                         
                         when 6 => 
@@ -826,7 +886,6 @@ begin
                         
                         when 18 => COP0_18_WATCHLO <= writeValue(31 downto 3) & '0' & writeValue(1 downto 0);
                         when 19 => COP0_19_WATCHHI <= writeValue(3 downto 0);
-                        when 20 => COP0_20_XCONTEXT_PTE <= writeValue(63 downto 33);
                         when 26 => COP0_26_PARITYERROR <= writeValue(7 downto 0);
                         
                         when 28 => COP0_28_TAGLO <= writeValue(31 downto 0);
@@ -862,10 +921,24 @@ begin
                COP0_28_TAGLO(27 downto 8) <= writeInstrcacheTagValue(19 downto 0);
             end if;
 
+            if (TLB_dataReq = '1' and TLB_dataStall_i = '1') then
+               TLB_dataFetchIsWrite  <= TLB_dataIsWrite;
+               TLB_dataFetchWatchEna <= TLB_dataWatchEnable;
+            end if;
+
+            -- postponed watchpoint latch when EXL=1 or ERL=1
+            if (TLB_Data_fetchDone = '1' and TLB_dataWatchHit = '1' and watchMasked = '1') then
+               watchPending <= '1';
+            elsif (exception = '0' and stall = 0 and watchHit3 = '1' and watchMasked = '1') then
+               watchPending <= '1';
+            end if;
+
             -- new exception
             stage3Exc := '0';
-            if (exception = '0' and (stall = 0 or exceptionFPU = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1')) then
-               if (decode_irq = '1' or exceptionFPU = '1' or exception3 = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1') then
+            if (exception = '0') then
+               if (exceptionFPU = '1' or TLB_ExcDataRead = '1' or TLB_ExcDataWrite = '1' or TLB_ExcDataDirty = '1' or TLB_ExcDataWatch = '1') then
+                  stage3Exc := '1';
+               elsif (stall = 0 and (decode_irq = '1' or decode_watch = '1' or exception3 = '1' or watchExc3 = '1')) then
                   stage3Exc := '1';
                end if;
             end if;
@@ -945,11 +1018,20 @@ begin
                   tlbMiss3 <= TLB_ExcDataMiss;
                elsif (TLB_ExcDataDirty = '1') then
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"1";
+               elsif (TLB_ExcDataWatch = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= "10111";
+                  watchPending                   <= '0';
+               elsif (decode_watch = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= "10111";
+                  watchPending                   <= '0';
                elsif (decode_irq = '1') then
                   COP0_13_CAUSE_exceptionCode    <= (others => '0');
-               else
+               elsif (exception3 = '1') then
                   COP0_13_CAUSE_exceptionCode    <= '0' & exceptionCode_3;
                   COP0_13_CAUSE_coprocessorError <= exception_COP;
+               elsif (watchExc3 = '1') then
+                  COP0_13_CAUSE_exceptionCode    <= "10111";
+                  watchPending                   <= '0';
                end if;
             end if;
 
@@ -995,16 +1077,17 @@ begin
                TLBInvalidate <= '1';
             end if;
             
-            if (TLBState /= TLBIDLE and (TLBR = '1' or TLBWI = '1' or TLBWR = '1' or TLBP = '1')) then
+            if (TLBState /= TLBIDLE and TLBState /= TLBCHECKDUP and (TLBR = '1' or TLBWI = '1' or TLBWR = '1' or TLBP = '1')) then
                error_TLB <= '1';
             end if;
             
             case (TLBState) is
             
-               when TLBIDLE =>
+               when TLBIDLE | TLBCHECKDUP =>
                   TLB_readAddr     <= (others => '0');
                   
                   if (exception = '0' and stall4Masked = 0 and executeNew = '1' and TLBR = '1') then
+                     TLBState                       <= TLBIDLE;
                      COP0_2_ENTRYLO0_global         <= TLBREAD_global;
                      COP0_3_ENTRYLO1_global         <= TLBREAD_global;
                      COP0_2_ENTRYLO0_valid          <= TLBREAD_valid0;
@@ -1021,10 +1104,12 @@ begin
                      COP0_10_ENTRYHI_region         <= TLBREAD_region;
                   
                   elsif (exception = '0' and stall4Masked = 0 and executeNew = '1' and (TLBWI = '1' or TLBWR = '1')) then
-                     null;
+                     TLBState <= TLBIDLE;
 
                   elsif (exception = '0' and stall4Masked = 0 and executeNew = '1' and TLBP = '1') then
-                     TLBState   <= TLBPROBE;
+                     TLBState       <= TLBPROBE;
+                     TLB_matchFound <= '0';
+                     TLB_matchIndex <= (others => '0');
                      
                   elsif (TLB_Instr_fetchReq_saved = '1' or TLB_Instr_fetchReq = '1') then
                      TLB_Instr_fetchReq_saved <= '0';
@@ -1045,71 +1130,84 @@ begin
                      TLB_fetchExcInvalid      <= '0';
                      TLB_fetchExcDirty        <= '0';
                      
+                  -- Best-effort background duplicate scan (preempted without resuming on new TLB ops/requests/EntryHi writes)
+                  elsif (TLBState = TLBCHECKDUP) then
+                     if (COP0_12_SR_tlbShutdown = '1' or TLB_InstrClearEna = '1' or
+                         (exception = '0' and stall4Masked = 0 and executeNew = '1' and writeEnable = '1' and regIndex = 10)) then
+                        TLBState <= TLBIDLE;
+                     else
+                        TLB_readAddr <= TLB_readAddr + 1;
+                        if ((TLBREAD_global = '1' or COP0_10_ENTRYHI_addressSpaceID = TLBREAD_ASID) and
+                            TLB_virtAddrMasked = TLBREAD_virtAddr and
+                            TLB_fetchAddrIn(63 downto 62) = TLBREAD_region) then
+                           COP0_12_SR_tlbShutdown <= '1';
+                           TLBInvalidate          <= '1';
+                           TLBState               <= TLBIDLE;
+                        elsif (TLB_readAddr = TLB_compareEnd) then
+                           TLBState <= TLBIDLE;
+                        end if;
+                     end if;
                   end if;
                   
                when TLBPROBE =>
-                  TLB_readAddr <= TLB_readAddr + 1;
-                  if (TLB_readAddr = 31) then
-                     TLBState                  <= TLBIDLE;
-                     COP0_0_INDEX_probefailure <= '1';
-                     COP0_0_INDEX_tlbEntry     <= (others => '0');
-                     TLBDone                   <= '1';
+                  v_matchFound := TLB_matchFound;
+                  v_matchIndex := TLB_matchIndex;
+                  if ((COP0_10_ENTRYHI_virtualAddress and TLB_checkMask) = (TLBREAD_virtAddr and TLB_checkMask) and
+                      COP0_10_ENTRYHI_region = TLBREAD_region and
+                      (TLBREAD_global = '1' or COP0_10_ENTRYHI_addressSpaceID = TLBREAD_ASID)) then
+                     if (v_matchFound = '1') then
+                        COP0_12_SR_tlbShutdown <= '1';
+                        TLBInvalidate          <= '1';
+                     end if;
+                     v_matchFound := '1';
+                     -- VR4300i CAM index encoder ORs simultaneous hit lines (matches PAL N64 tlbp_idx=0x1 for entries 0 & 1)
+                     v_matchIndex := v_matchIndex or TLB_readAddr;
                   end if;
-                  if ((COP0_10_ENTRYHI_virtualAddress and TLB_checkMask) = (TLBREAD_virtAddr and TLB_checkMask)) then
-                     if (COP0_10_ENTRYHI_region = TLBREAD_region) then
-                        if (TLBREAD_global = '1' or (COP0_10_ENTRYHI_addressSpaceID = TLBREAD_ASID)) then
-                           TLBState                  <= TLBIDLE;
-                           COP0_0_INDEX_probefailure <= '0';
-                           COP0_0_INDEX_tlbEntry     <= '0' & TLB_readAddr;
-                           TLBDone                   <= '1';
-                        end if;
+                  TLB_matchFound <= v_matchFound;
+                  TLB_matchIndex <= v_matchIndex;
+                  TLB_readAddr   <= TLB_readAddr + 1;
+                  if (TLB_readAddr = 31) then
+                     TLBState <= TLBIDLE;
+                     TLBDone  <= '1';
+                     if (v_matchFound = '1') then
+                        COP0_0_INDEX_probefailure <= '0';
+                        COP0_0_INDEX_tlbEntry     <= '0' & v_matchIndex;
+                     else
+                        COP0_0_INDEX_probefailure <= '1';
+                        COP0_0_INDEX_tlbEntry     <= (others => '0');
                      end if;
                   end if;
                   
                when TLBDATA | TLBINSTR =>
                   TLB_readAddr <= TLB_readAddr + 1;
-                  if (TLB_readAddr = TLB_compareEnd) then
-                     TLBState           <= TLBIDLE;
+                  if ((TLBREAD_global = '1' or COP0_10_ENTRYHI_addressSpaceID = TLBREAD_ASID) and
+                      TLB_virtAddrMasked = TLBREAD_virtAddr and
+                      TLB_fetchAddrIn(63 downto 62) = TLBREAD_region) then
+                     TLB_fetchExcNotFound <= '0';
+                     TLB_fetchExcInvalid  <= not TLB_valid;
+                     TLB_fetchExcDirty    <= not TLB_dirty;
+                     TLB_fetchAddrOut     <= ((TLB_phyAddr & x"000") and (x"FF" & (not TLB_addMask))) or
+                                             (x"00" & (TLB_fetchAddrIn(23 downto 0) and TLB_addMask));
+                     TLB_fetchCached      <= '0' when (TLB_cache = 2) else '1';
+                     TLB_fetchDirty       <= TLB_dirty;
+                     TLB_fetchRandom      <= TLBREAD_random;
+                     TLB_fetchSource      <= TLB_readAddr;
                      if (TLBState = TLBINSTR) then
                         TLB_Instr_fetchDone <= '1';
                      else
                         TLB_Data_fetchDone <= '1';
                      end if;
-                  end if;
-                  if (TLBREAD_global = '1' or (COP0_10_ENTRYHI_addressSpaceID = TLBREAD_ASID)) then
-                     if (TLB_virtAddrMasked = TLBREAD_virtAddr) then
-                        if (TLB_fetchAddrIn(63 downto 62) = TLBREAD_region) then
-                     
-                           if (TLB_valid = '0') then
-                              TLB_fetchExcInvalid <= '1';
-                           end if;
-                           
-                           if (TLB_dirty = '0') then
-                              TLB_fetchExcDirty <= '1';
-                           end if;
-
-                           TLBState              <= TLBIDLE;
-                           TLB_fetchExcNotFound  <= '0';
-                           TLB_fetchAddrOut      <= (TLB_phyAddr & x"000") + (x"00" & (TLB_fetchAddrIn(23 downto 0) and TLB_addMask));
-                     
-                           TLB_fetchCached <= '1';
-                           if (TLB_cache = 2) then
-                              TLB_fetchCached <= '0';
-                           end if;
-                           
-                           TLB_fetchDirty <= TLB_dirty;
-                           
-                           TLB_fetchRandom <= TLBREAD_random;
-                           
-                           if (TLBState = TLBINSTR) then
-                              TLB_Instr_fetchDone <= '1';
-                           else
-                              TLB_Data_fetchDone <= '1';
-                           end if;
-                           
-                           TLB_fetchSource <= TLB_readAddr;
-                     
-                        end if;
+                     if (TLB_readAddr /= TLB_compareEnd and COP0_12_SR_tlbShutdown = '0') then
+                        TLBState <= TLBCHECKDUP;
+                     else
+                        TLBState <= TLBIDLE;
+                     end if;
+                  elsif (TLB_readAddr = TLB_compareEnd) then
+                     TLBState <= TLBIDLE;
+                     if (TLBState = TLBINSTR) then
+                        TLB_Instr_fetchDone <= '1';
+                     else
+                        TLB_Data_fetchDone <= '1';
                      end if;
                   end if;
             
@@ -1250,7 +1348,9 @@ begin
       q          => TLBMEM_readData
 	);
    
-   TLBMEM_readAddr <= std_logic_vector(COP0_0_INDEX_tlbEntry(4 downto 0)) when (TLBState = TLBIDLE) else
+   TLBMEM_readAddr <= std_logic_vector(COP0_0_INDEX_tlbEntry(4 downto 0))
+                         when (TLBState = TLBIDLE or
+                               (TLBState = TLBCHECKDUP and exception = '0' and stall4Masked = 0 and executeNew = '1' and TLBR = '1')) else
                       std_logic_vector(TLB_readAddr);
    
    TLBREAD_global   <= TLBMEM_readData(0);           
@@ -1322,7 +1422,7 @@ begin
       TLB_AddrIn           => TLB_dataAddrIn, 
       TLB_useCacheFound    => TLB_dataUseCacheFound, 
       TLB_useCacheLookup   => TLB_dataUseCacheLookup, 
-      TLB_Stall            => TLB_dataStall,  
+      TLB_Stall            => TLB_dataStall_i,  
       TLB_UnStall          => TLB_dataUnStall,
       TLB_AddrOutFound     => TLB_dataAddrOutFound,
       TLB_AddrOutLookup    => TLB_dataAddrOutLookup,
@@ -1331,6 +1431,7 @@ begin
       TLB_ExcWrite         => TLB_ExcDataWrite,
       TLB_ExcDirty         => TLB_ExcDataDirty,
       TLB_ExcMiss          => TLB_ExcDataMiss, 
+      TLB_ExcWatch         => TLB_ExcDataWatch,
       
       TLB_fetchReq         => TLB_Data_fetchReq,          
       TLB_fetchAddrIn      => TLB_Data_fetchAddrIn,     
@@ -1338,6 +1439,7 @@ begin
       TLB_fetchExcInvalid  => TLB_fetchExcInvalid, 
       TLB_fetchExcDirty    => TLB_fetchExcDirty,   
       TLB_fetchExcNotFound => TLB_fetchExcNotFound,
+      TLB_fetchExcWatch    => TLB_fetchExcWatch,
       TLB_fetchCached      => TLB_fetchCached,     
       TLB_fetchDirty       => TLB_fetchDirty,     
       TLB_fetchSource      => TLB_fetchSource, 
@@ -1469,7 +1571,7 @@ begin
    cop0_export(18)(31 downto 0)  <= COP0_18_WATCHLO;    
    cop0_export(19)(3 downto 0)   <= COP0_19_WATCHHI;    
    
-   cop0_export(20)(63 downto 33) <= COP0_20_XCONTEXT_PTE;    
+   cop0_export(20)(63 downto 33) <= COP0_4_CONTEXT_PTE(40 downto 10);    
    cop0_export(20)(32 downto 31) <= COP0_20_XCONTEXT_Region;    
    cop0_export(20)(30 downto  4) <= COP0_20_XCONTEXT_BadVPN;   
    
