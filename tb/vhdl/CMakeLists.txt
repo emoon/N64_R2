@@ -1,0 +1,56 @@
+# GHDL VHDL-2008 regression testbenches.
+# Skips cleanly when ghdl is not available so Verilator builds remain unaffected.
+
+if(NOT GHDL_EXECUTABLE)
+    if(DEFINED ENV{GHDL} AND NOT "$ENV{GHDL}" STREQUAL "")
+        if(IS_ABSOLUTE "$ENV{GHDL}")
+            if(EXISTS "$ENV{GHDL}" AND NOT IS_DIRECTORY "$ENV{GHDL}")
+                set(GHDL_EXECUTABLE "$ENV{GHDL}" CACHE FILEPATH "GHDL executable" FORCE)
+            endif()
+        else()
+            find_program(GHDL_EXECUTABLE NAMES "$ENV{GHDL}")
+        endif()
+    else()
+        find_program(GHDL_EXECUTABLE NAMES ghdl)
+    endif()
+endif()
+
+if(NOT GHDL_EXECUTABLE)
+    message(STATUS "ghdl not found; skipping VHDL testbenches")
+    return()
+endif()
+
+message(STATUS "Found GHDL: ${GHDL_EXECUTABLE}")
+
+set(GHDL_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/run_ghdl.sh")
+set(GHDL_MEM_ARGS --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/ram_sdp.vhd")
+
+# Register a VHDL-2008 testbench executed via GHDL.
+# Usage: add_ghdl_test(<name> <top_entity> [WITH_MEM] <sources...>)
+function(add_ghdl_test name top_entity)
+    cmake_parse_arguments(GHDL_TEST "WITH_MEM" "" "" ${ARGN})
+    set(mem_args)
+    if(GHDL_TEST_WITH_MEM)
+        set(mem_args ${GHDL_MEM_ARGS})
+    endif()
+    add_test(
+        NAME vhdl_${name}
+        COMMAND ${GHDL_RUNNER}
+            --ghdl "${GHDL_EXECUTABLE}"
+            --workdir "${CMAKE_CURRENT_BINARY_DIR}/work_${name}"
+            --top "${top_entity}"
+            ${mem_args}
+            -- ${GHDL_TEST_UNPARSED_ARGUMENTS}
+    )
+endfunction()
+
+add_ghdl_test(mem_ram_sdp tb_mem_ram_sdp WITH_MEM
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_mem_ram_sdp.vhd
+)
+
+add_ghdl_test(rdp_combine_color tb_rdp_combine_color
+    ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_package.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_CombineColor.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdp_combine_color.vhd
+)

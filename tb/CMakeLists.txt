@@ -196,3 +196,5 @@ add_test(NAME rom_format COMMAND tb_rom_format)
 # Hand-kept copies: the stand-in's ports, the Quartus source list and the names the SDC files match.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME r2_sources COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/check_r2_sources.py ${CMAKE_SOURCE_DIR})
+
+add_subdirectory(vhdl)
