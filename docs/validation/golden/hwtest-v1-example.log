@@ -1,0 +1,20 @@
+=== N64_R2_HWTEST v1 ===
+--- VI ---
+VI_ODD_V_INTR(101): hit=1 cur=100 dt=42150
+VI_TYPE0_CURRENT: min=0 max=0 nonzero_samples=0
+--- PI ---
+PI_STATUS_RESET_ABORT: dt=120 words_written=0/16384
+--- SI_PIF ---
+SI_DRAM_ADDR_ALIGN: wr_52=0x00123450 wr_56=0x00123454
+--- CPU_FPU_CACHE ---
+FPU_UNALIGNED: lwc1_ok=1 swc1_ok=1 ldc1_ok=1 sdc1_ok=1
+CACHE_ICACHE_HIT_INV_TAG: r1=1 after_alias_inv=1 after_real_inv=2
+--- RSP_RDP_AUDIT ---
+RSP_SINGLE_STEP: pc_after_1step=0x0004 st=0x0021 sstep_bit=1
+RSP_BENCH: dual_issue_ticks=2346 vu_raw_ticks=6207
+RDP_DPC_COUNTERS: ok=1 dt=9010 clk=8498 buf=8087 pipe=8224 tmem=0
+RDP_FORCE_BLEND_A255: ok=1 px=0xff0000e0
+RDP_COMBINE_NEG_K4K5: ok=1 px_k4neg=0x303030e0 px_k5neg=0x606060e0
+RDP_BENCH_256_8X8_1C: ok=1 ticks=40726
+--- TAIL_HAZARD_TESTS ---
+=== N64_R2_HWTEST DONE ===
