@@ -60,3 +60,12 @@ add_ghdl_test(gamepad tb_gamepad
     ${CMAKE_SOURCE_DIR}/rtl/Gamepad.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_gamepad.vhd
 )
+
+add_ghdl_test(si_pif tb_si_pif WITH_MEM
+    ${CMAKE_CURRENT_SOURCE_DIR}/ram_tdp_mixed.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/pifrom.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/PIF_cic6105.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/PIF.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/SI.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_si_pif.vhd
+)
