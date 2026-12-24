@@ -1,0 +1,12 @@
+# Hardware Validation Baselines & Architecture Audit
+
+This directory records the real-silicon validation baselines comparing **`N64_R2`** (Replay 2 FPGA, PR persona `0x4e363401`, static platform `0189e204`, 8 MiB RDRAM) against a **real PAL N64** (4 MiB Jumper Pak + SummerCart64 `v2.20.2`), alongside our Agilex 5 013B dedicated DDR4 & Turbo Mode audit.
+
+## Reports
+
+| Document | Scope | Key Result |
+|---|---|---|
+| [rtl-accuracy-and-ddr4-audit.md](rtl-accuracy-and-ddr4-audit.md) | Full static RTL audit (CPU/COP0/FPU/TLB/Cache, RSP, RDP, VI, Peripherals, R2 Wrappers), 013B fit/timing, DDR4 vs HyperRAM, Turbo Mode | ~88–93% functional accuracy, ~70–75% cycle timing; dedicated DDR4 unlocks 013B video capture & fixes RDP writeback bottleneck |
+| [nemu64-test-baseline.md](nemu64-test-baseline.md) | `thelemmy/nemu64-test` Base + Timing/Cycle/CP0-Hazard suites | Real N64: ~100% pass; `N64_R2`: ~15 functional failure groups + 5 hang/panic groups; Timing 165/1,616 (10%), Cycle 7/9, CP0-hazards 1/5 |
+| [snapper64-baseline.md](snapper64-baseline.md) | `HailToDodongo/snapper64` v1.0.0 (6,632 RDP & 9th-bit RDRAM tests) | `N64_R2`: **4,149 / 6,632 (62.6%)** — 100% pass on Color-Combiner 1C (11/11), Rect-Tri Slopes (250/250), Tri Shape+CVG Rotation (3,888/3,888); all 2,483 failures traced to 5 root causes |
+| [hwtest-v1-comparison.md](hwtest-v1-comparison.md) | Custom bare-metal `n64_r2_hwtest` v1 (28 VI, AI, PI, SI/PIF/Joybus, CPU/COP0/FPU/Cache, RSP, RDP regressions & benchmarks) | **19 confirmed RTL bugs & timing gaps** on `N64_R2` (including `Gamepad` no-pak hang & 2.47× small-primitive RDP slowdown), plus **9 audit assumptions debunked by real silicon** |
