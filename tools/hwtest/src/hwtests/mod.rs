@@ -79,6 +79,7 @@ pub fn run_all() {
     // Tail tests that may wedge broken RTL FSMs or real silicon (kept last after all safe logs flush)
     println!("--- TAIL_HAZARD_TESTS ---");
     si_pif::run_tail_no_pak_read();
+    si_pif::run_tail_pak_probes();
     cpu_fpu_cache::run_tail_tlb_duplicate_ts();
     cpu_fpu_cache::run_tail_invalid_cop1_fmt();
 
