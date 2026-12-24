@@ -43,6 +43,7 @@ entity cpu_cop0 is
       exception_COP           : in  unsigned(1 downto 0);
       isDelaySlot             : in  std_logic;                   
       nextDelaySlot           : in  std_logic;                   
+      fetchPC                 : in  unsigned(63 downto 0);
       pcOld1                  : in  unsigned(63 downto 0);
       pcOld2                  : in  unsigned(63 downto 0);
                   
@@ -195,6 +196,8 @@ architecture arch of cpu_cop0 is
    signal exceptionStage1Bit64            : std_logic := '0';
    signal exceptionStage1Code             : unsigned(3 downto 0) := (others => '0');
    signal exceptionStage1Addr             : unsigned(63 downto 0) := (others => '0');
+   signal exceptionStage1EPC              : unsigned(63 downto 0) := (others => '0');
+   signal TLB_instrEPC                    : unsigned(63 downto 0) := (others => '0');
    signal stage1Committed                 : std_logic := '0';
    signal stage1CommittedEXL              : std_logic := '0';
    signal stage1CommittedBit64            : std_logic := '0';
@@ -567,6 +570,14 @@ begin
          --error_exception <= irq_offCount(13);
       
          if (reset = '1') then
+            TLB_instrEPC <= (others => '0');
+         elsif (TLB_ss_load = '1') then
+            TLB_instrEPC <= fetchPC(63 downto 40) & (fetchPC(39 downto 0) - 4);
+         elsif (TLB_instrReq = '1') then
+            TLB_instrEPC <= fetchPC;
+         end if;
+
+         if (reset = '1') then
          
             COP0_0_INDEX_tlbEntry           <= (others => '0');
             COP0_0_INDEX_probefailure       <= '0';
@@ -653,6 +664,7 @@ begin
             exceptionStage1Bit64            <= '0';
             exceptionStage1Code             <= (others => '0');
             exceptionStage1Addr             <= (others => '0');
+            exceptionStage1EPC              <= (others => '0');
             stage1Committed                 <= '0';
             stage1CommittedEXL              <= '0';
             stage1CommittedBit64            <= '0';
@@ -874,7 +886,7 @@ begin
                   COP0_13_CAUSE_coprocessorError <= "00";
                   COP0_13_CAUSE_exceptionCode    <= '0' & exceptionStage1Code;
                   if (exceptionStage1EXL = '0') then
-                     COP0_14_EPC                  <= exceptionStage1Addr;
+                     COP0_14_EPC                  <= exceptionStage1EPC;
                      COP0_13_CAUSE_branchDelay    <= '0';
                      if (nextDelaySlot = '1') then
                         COP0_14_EPC               <= pcOld1;
@@ -888,6 +900,7 @@ begin
                exceptionStage1      <= '1';
                exceptionStage1Code  <= x"4";
                exceptionStage1Addr  <= TLB_instrAddrIn;
+               exceptionStage1EPC   <= fetchPC;
                tlbMiss1             <= '0';
                if (eret = '1' and COP0_12_SR_errorLevel = '0') then
                   exceptionStage1EXL <= '0';
@@ -901,6 +914,7 @@ begin
                exceptionStage1      <= '1';
                exceptionStage1Code  <= x"2";
                exceptionStage1Addr  <= TLB_Instr_fetchAddrIn;
+               exceptionStage1EPC   <= TLB_instrEPC;
                tlbMiss1             <= TLB_ExcInstrMiss;
                exceptionStage1EXL   <= COP0_12_SR_exceptionLevel;
                exceptionStage1Bit64 <= bit64mode;

@@ -150,7 +150,7 @@ architecture arch of cpu is
                end if;
          end case;
       else
-         if (hi33_all0) then -- useg / suseg / kuseg (direct uncached when ERL=1)
+         if (addr(31) = '0') then -- useg / suseg / kuseg (ERL=1 direct uncached; VR4300i allows noncanonical 63:32)
             if (erl = '1') then
                full32 := '1';
             else
@@ -190,6 +190,22 @@ architecture arch of cpu is
          end case;
       end if;
    end procedure;
+
+   -- VR4300i 32-bit user mode zeroes R (63:62) and VPN2(39:32) on A(31)=0 TLB
+   -- lookups and faults while preserving bits 61:40 for BadVAddr.
+   function canonicalize_tlb_addr
+   (
+      addr : unsigned(63 downto 0);
+      priv : unsigned(1 downto 0);
+      is64 : std_logic
+   ) return unsigned is
+   begin
+      if (is64 = '0' and priv = "10" and addr(31) = '0') then
+         return "00" & addr(61 downto 40) & x"00" & addr(31 downto 0);
+      else
+         return addr;
+      end if;
+   end function;
      
    -- register file
    signal regs_address_a               : std_logic_vector(4 downto 0);
@@ -694,11 +710,13 @@ architecture arch of cpu is
    signal TLB_ss_load                  : std_logic;
    signal TLB_instrMapped              : std_logic;
    signal TLB_instrReq                 : std_logic;
+   signal TLB_instrAddr                : unsigned(63 downto 0);
    signal TLB_instrUseCache            : std_logic;
    signal TLB_instrStall               : std_logic;
    signal TLB_instrUnStall             : std_logic;
    signal TLB_instrAddrOutFound        : unsigned(31 downto 0);   
    signal TLB_instrAddrOutLookup       : unsigned(31 downto 0);   
+   signal TLB_dataAddr                 : unsigned(63 downto 0);
    signal TLB_dataUseCacheFound        : std_logic;
    signal TLB_dataUseCacheLookup       : std_logic;
    signal TLB_dataStall                : std_logic;
@@ -1266,6 +1284,9 @@ begin
    TLB_instrMapped <= fetch2_TLBmapped when (FetchAddrSelect = '1') else fetch1_TLBmapped;
    fetch_cached    <= fetch2_cached    when (FetchAddrSelect = '1') else fetch1_cached;
    fetch_full32    <= fetch2_full32    when (FetchAddrSelect = '1') else fetch1_full32;
+
+   TLB_instrAddr   <= canonicalize_tlb_addr(FetchAddr2, privilegeMode, bit64region) when (FetchAddrSelect = '1') else
+                      canonicalize_tlb_addr(FetchAddr1, fetchPrivilegeMode, fetchBit64Mode);
 
    fetchCache     <= '0' when (INSTRCACHEON = '0') else
                      TLB_instrUseCache when (TLB_instrMapped = '1') else
@@ -2600,6 +2621,7 @@ begin
    end process;
    
    EXETLBMapped <= region_TLBmapped;
+   TLB_dataAddr <= canonicalize_tlb_addr(calcMemAddr, privilegeMode, bit64region);
    
    EXETLBDataAccess <= decodeMemReadEnable or decodeMemWriteEnable or decodeCacheEnable or decodeMemWriteLL when (EXETLBMapped = '1' and EXEExceptionMem = '0' and exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
 
@@ -3634,6 +3656,7 @@ begin
       exception_COP           => exception_COP,
       isDelaySlot             => executeBranchdelaySlot,
       nextDelaySlot           => EXECOPBranchDelaySlot,
+      fetchPC                 => FetchAddr,
       pcOld1                  => PCold1,
       pcOld2                  => PCold2,
             
@@ -3679,7 +3702,7 @@ begin
             
       TLB_instrReq            => TLB_instrReq,
       TLB_ss_load             => TLB_ss_load,
-      TLB_instrAddrIn         => FetchAddr,
+      TLB_instrAddrIn         => TLB_instrAddr,
       TLB_instrUseCache       => TLB_instrUseCache,
       TLB_instrStall          => TLB_instrStall,
       TLB_instrUnStall        => TLB_instrUnStall,
@@ -3688,7 +3711,7 @@ begin
       
       TLB_dataReq             => EXETLBDataAccess,   
       TLB_dataIsWrite         => decodeMemWriteEnable or decodeMemWriteLL,   
-      TLB_dataAddrIn          => calcMemAddr,
+      TLB_dataAddrIn          => TLB_dataAddr,
       TLB_dataUseCacheFound   => TLB_dataUseCacheFound,
       TLB_dataUseCacheLookup  => TLB_dataUseCacheLookup,
       TLB_dataStall           => TLB_dataStall,
