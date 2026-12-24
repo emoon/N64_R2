@@ -2223,6 +2223,8 @@ begin
                            decodeExcCOP  <= "00";
                         else
                            decodeCacheEnable       <= '1';
+                           decodeExcType           <= EXCTYPE_ADDRW;
+                           decodeExcCode           <= x"4";
 
                            case (to_integer(decSource2)) is
                               when 16#00# | 16#01# | 16#04# | 16#05# | 16#08# | 16#09# | 16#0D# | 16#10# | 16#11# | 16#14# | 16#15# | 16#18# | 16#19# => null;
@@ -2246,6 +2248,8 @@ begin
                         else
                            decodeMemReadEnable     <= '1';
                            decodeCOP1ReadEnable    <= '1';
+                           decodeExcType           <= EXCTYPE_ADDRW;
+                           decodeExcCode           <= x"4";
                         end if;
 
                      when 16#32# => -- LWC2 -> NOP
@@ -2270,6 +2274,8 @@ begin
                         else
                            decodeMemReadEnable     <= '1';
                            decodeCOP1ReadEnable    <= '1';
+                           decodeExcType           <= EXCTYPE_ADDRD;
+                           decodeExcCode           <= x"4";
                         end if;
 
                      when 16#37# => -- LD
@@ -2301,6 +2307,8 @@ begin
                            decodeExcCOP            <= "01";
                         else
                            decodeMemWriteEnable    <= '1';
+                           decodeExcType           <= EXCTYPE_ADDRW;
+                           decodeExcCode           <= x"5";
                         end if;  
                         
                      when 16#3A# => -- SWC2 -> NOP
@@ -2326,6 +2334,8 @@ begin
                            decodeExcCOP            <= "01";
                         else
                            decodeMemWriteEnable    <= '1';
+                           decodeExcType           <= EXCTYPE_ADDRD;
+                           decodeExcCode           <= x"5";
                         end if;
                
                      when 16#3F# => -- SD
@@ -2909,7 +2919,7 @@ begin
                      executeCOP0ReadEnable         <= decodeCOP0ReadEnable;      
                      executeCOP0Register           <= decodeCOP0Register;
                      
-                     executeCOP1ReadEnable         <= decodeCOP1ReadEnable;
+                     executeCOP1ReadEnable         <= decodeCOP1ReadEnable and (not EXEExceptionMem);
                      executeCOP1Target             <= decodeSource2;
                      
                      executeCOP2WriteEnable        <= decodeCOP2WriteEnable;     
