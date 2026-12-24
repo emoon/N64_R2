@@ -1535,7 +1535,7 @@ begin
                when others => null;
             end case;
             
-         elsif (copyPixel = '1' and copyAddr(25 downto 23) = 0) then
+         elsif (copyPixel = '1' and copyAddr(25 downto 23) = 0 and settings_colorImage.FB_size = SIZE_16BIT) then
          
             pixel9BE <= x"F";
          

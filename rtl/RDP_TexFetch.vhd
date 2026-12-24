@@ -17,6 +17,7 @@ entity RDP_TexFetch is
       error_texMode        : out std_logic;       
          
       settings_otherModes  : in  tsettings_otherModes;
+      settings_colorImage  : in  tsettings_colorImage;
       settings_Convert     : in  tsettings_Convert;
       settings_tile        : in  tsettings_tile;
       index_S              : in  unsigned(9 downto 0);
@@ -240,6 +241,31 @@ architecture arch of RDP_TexFetch is
    signal exportNext_TexFt_db1   : tcolor4_u32;
    signal exportNext_TexFt_db3   : tcolor4_u32;
    -- synthesis translate_on
+
+   function copy_texel_byte(
+      tile : tsettings_tile;
+      d4   : unsigned(3 downto 0);
+      d8   : unsigned(7 downto 0);
+      d16  : unsigned(15 downto 0)
+   ) return unsigned is
+   begin
+      case (tile.Tile_size) is
+         when SIZE_4BIT =>
+            case (tile.Tile_format) is
+               when FORMAT_CI => return tile.Tile_palette & d4;
+               when FORMAT_IA => return d4(3 downto 1) & d4(3 downto 1) & d4(3 downto 2);
+               when others    => return d4 & d4;
+            end case;
+         when SIZE_8BIT =>
+            if (tile.Tile_format = FORMAT_IA) then
+               return d8(7 downto 4) & d8(7 downto 4);
+            else
+               return d8;
+            end if;
+         when others => -- SIZE_32BIT
+            return d16(15 downto 8);
+      end case;
+   end function;
   
 begin 
 
@@ -889,8 +915,15 @@ begin
          
             tex_copy_read(15 downto  0) <= tex_in3;
             tex_copy_read(31 downto 16) <= tex_in2;
-            tex_copy_read(47 downto 32) <= tex_in1;
-            tex_copy_read(63 downto 48) <= tex_in0;
+            if (settings_colorImage.FB_size = SIZE_8BIT and settings_tile_1.Tile_size /= SIZE_16BIT) then
+               tex_copy_read(39 downto 32) <= copy_texel_byte(settings_tile_1, tex4_3, tex8_3, tex_in3);
+               tex_copy_read(47 downto 40) <= copy_texel_byte(settings_tile_1, tex4_2, tex8_2, tex_in2);
+               tex_copy_read(55 downto 48) <= copy_texel_byte(settings_tile_1, tex4_1, tex8_1, tex_in1);
+               tex_copy_read(63 downto 56) <= copy_texel_byte(settings_tile_1, tex4_0, tex8_0, tex_in0);
+            else
+               tex_copy_read(47 downto 32) <= tex_in1;
+               tex_copy_read(63 downto 48) <= tex_in0;
+            end if;
             
          end if;
       end if;

@@ -954,6 +954,8 @@ begin
       variable v_last_p     : boolean;
       variable v_q_cur      : unsigned(22 downto 0);
       variable v_pop_blk    : tfill0_blk;
+      variable v_copyPx     : unsigned(11 downto 0);
+      variable v_copyCnt    : unsigned(2 downto 0);
    begin
       if rising_edge(clk1x) then
       
@@ -1025,8 +1027,8 @@ begin
                   line_stepsize <= 1;
                   if (settings_otherModes.cycleType = "10") then
                      case (settings_colorImage.FB_size) is
-                        when SIZE_16BIT => line_stepsize <= 4;
-                        when others     => error_drawMode <= '1';
+                        when SIZE_8BIT | SIZE_16BIT => line_stepsize <= 4;
+                        when others                 => error_drawMode <= '1';
                      end case;
                   end if;
                   
@@ -1165,16 +1167,20 @@ begin
                      pipeIn_Z       <= '0' & signed(settings_Z.Primitive_Z) & 6x"0";
                   end if;
                   
-                  if (settings_poly.lft = '1') then -- todo: different handling for FB size != 16 bit;
-                     pipeIn_copySize <= calcCopySizeFlip(2 downto 0) & '0';
-                     if (calcCopySizeFlip > 4) then
-                        pipeIn_copySize <= x"8";
-                     end if;
+                  if (settings_poly.lft = '1') then
+                     v_copyPx := calcCopySizeFlip;
                   else
-                     pipeIn_copySize <= calcCopySize(2 downto 0) & '0';
-                     if (calcCopySize > 4) then
-                        pipeIn_copySize <= x"8";
-                     end if;
+                     v_copyPx := calcCopySize;
+                  end if;
+                  if (v_copyPx > 4) then
+                     v_copyCnt := "100";
+                  else
+                     v_copyCnt := v_copyPx(2 downto 0);
+                  end if;
+                  if (settings_colorImage.FB_size = SIZE_8BIT) then
+                     pipeIn_copySize <= '0' & v_copyCnt;
+                  else
+                     pipeIn_copySize <= v_copyCnt & '0';
                   end if;
                   
                   if (settings_otherModes.cycleType = "01") then

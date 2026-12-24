@@ -401,15 +401,17 @@ begin
       
    end process;
    
-   -- copy mode -- todo: non 16 bit mode
+   -- copy mode: 8-bit FB writes the high byte of each 16-bit lane of texture_copy (real RCP hidword|lowdword layout)
    copyAddr  <= addr_PALETTE;
    
-   copyData(15 downto  0) <= byteswap16(texture_copy(63 downto 48));
-   copyData(31 downto 16) <= byteswap16(texture_copy(47 downto 32));
-   copyData(47 downto 32) <= byteswap16(texture_copy(31 downto 16));
-   copyData(63 downto 48) <= byteswap16(texture_copy(15 downto  0));
+   copyData  <= 32x"0" & texture_copy(15 downto 8) & texture_copy(31 downto 24) & texture_copy(47 downto 40) & texture_copy(63 downto 56) when (settings_colorImage.FB_size = SIZE_8BIT) else
+                byteswap16(texture_copy(15 downto 0)) & byteswap16(texture_copy(31 downto 16)) & byteswap16(texture_copy(47 downto 32)) & byteswap16(texture_copy(63 downto 48));
    
    process (all)
+      variable threshold0 : unsigned(7 downto 0);
+      variable threshold1 : unsigned(7 downto 0);
+      variable threshold2 : unsigned(7 downto 0);
+      variable threshold3 : unsigned(7 downto 0);
    begin
       copyBE <= (others => '1');
       if (stage_copySize(STAGE_PALETTE) <= 7) then copyBE(7) <= '0'; end if;
@@ -420,10 +422,29 @@ begin
       if (stage_copySize(STAGE_PALETTE) <= 2) then copyBE(2) <= '0'; end if;
       if (stage_copySize(STAGE_PALETTE) <= 1) then copyBE(1) <= '0'; end if;
       if (settings_otherModes.alphaCompare = '1') then
-         if (texture_copy(48) = '0') then copyBE(1 downto 0) <= "00"; end if;
-         if (texture_copy(32) = '0') then copyBE(3 downto 2) <= "00"; end if;
-         if (texture_copy(16) = '0') then copyBE(5 downto 4) <= "00"; end if;
-         if (texture_copy( 0) = '0') then copyBE(7 downto 6) <= "00"; end if;
+         if (settings_colorImage.FB_size = SIZE_8BIT) then
+            if (settings_otherModes.ditherAlpha = '1') then
+               threshold0 := lfsr(7 downto 0);
+               threshold1 := lfsr(1 downto 0) & lfsr(7 downto 2);
+               threshold2 := lfsr(3 downto 0) & lfsr(7 downto 4);
+               threshold3 := lfsr(5 downto 0) & lfsr(7 downto 6);
+            else
+               threshold0 := settings_blendcolor.blend_A;
+               threshold1 := settings_blendcolor.blend_A;
+               threshold2 := settings_blendcolor.blend_A;
+               threshold3 := settings_blendcolor.blend_A;
+            end if;
+            -- Real RCP 8-bit copy alpha-compare tests the low dword bytes (texture_copy[31:0])
+            if (texture_copy(31 downto 24) < threshold0) then copyBE(0) <= '0'; end if;
+            if (texture_copy(23 downto 16) < threshold1) then copyBE(1) <= '0'; end if;
+            if (texture_copy(15 downto  8) < threshold2) then copyBE(2) <= '0'; end if;
+            if (texture_copy( 7 downto  0) < threshold3) then copyBE(3) <= '0'; end if;
+         else
+            if (texture_copy(48) = '0') then copyBE(1 downto 0) <= "00"; end if;
+            if (texture_copy(32) = '0') then copyBE(3 downto 2) <= "00"; end if;
+            if (texture_copy(16) = '0') then copyBE(5 downto 4) <= "00"; end if;
+            if (texture_copy( 0) = '0') then copyBE(7 downto 6) <= "00"; end if;
+         end if;
       end if;
    end process;
    
@@ -431,13 +452,21 @@ begin
    copyBEShiftedNext <= shift_right(copyBE, 8 - to_integer(copyAddr(2 downto 0)));
    
    copyDataShifted   <= copyData                       when copyAddr(2 downto 0) = "000" else
+                        copyData(55 downto 0) &  8x"0" when copyAddr(2 downto 0) = "001" else
                         copyData(47 downto 0) & 16x"0" when copyAddr(2 downto 0) = "010" else
+                        copyData(39 downto 0) & 24x"0" when copyAddr(2 downto 0) = "011" else
                         copyData(31 downto 0) & 32x"0" when copyAddr(2 downto 0) = "100" else
-                        copyData(15 downto 0) & 48x"0";
+                        copyData(23 downto 0) & 40x"0" when copyAddr(2 downto 0) = "101" else
+                        copyData(15 downto 0) & 48x"0" when copyAddr(2 downto 0) = "110" else
+                        copyData( 7 downto 0) & 56x"0";
                         
-   copyDataShiftedNext <= 48x"0" & copyData(63 downto 48) when copyAddr(2 downto 0) = "010" else
+   copyDataShiftedNext <= 56x"0" & copyData(63 downto 56) when copyAddr(2 downto 0) = "001" else
+                          48x"0" & copyData(63 downto 48) when copyAddr(2 downto 0) = "010" else
+                          40x"0" & copyData(63 downto 40) when copyAddr(2 downto 0) = "011" else
                           32x"0" & copyData(63 downto 32) when copyAddr(2 downto 0) = "100" else
-                          16x"0" & copyData(63 downto 16);   
+                          24x"0" & copyData(63 downto 24) when copyAddr(2 downto 0) = "101" else
+                          16x"0" & copyData(63 downto 16) when copyAddr(2 downto 0) = "110" else
+                           8x"0" & copyData(63 downto  8);
                  
 
    -- shiftregs
@@ -784,10 +813,7 @@ begin
             export_copyFetch.debug3  <= 16x"0" & unsigned(stage_STWZ(STAGE_PALETTE)(2)(31 downto 16)); 
             
             export_copyBytes.addr               <= 6x"0" & addr_PALETTE;
-            export_copyBytes.data(15 downto  0) <= byteswap16(texture_copy(63 downto 48));
-            export_copyBytes.data(31 downto 16) <= byteswap16(texture_copy(47 downto 32));
-            export_copyBytes.data(47 downto 32) <= byteswap16(texture_copy(31 downto 16));
-            export_copyBytes.data(63 downto 48) <= byteswap16(texture_copy(15 downto  0));
+            export_copyBytes.data               <= copyData;
             export_copyBytes.x                  <= (others => '0');
             export_copyBytes.y                  <= (others => '0');
             export_copyBytes.debug1             <= 24x"0" & copyBE;
@@ -795,7 +821,6 @@ begin
             export_copyBytes.debug3             <= 31x"0" & settings_poly.lft;
             -- synthesis translate_on    
 
-            -- todo: non 16 bit mode
             copyPixelOut         <= stage_valid(STAGE_PALETTE) and settings_otherModes.cycleType(1);
             copyAddrOut          <= copyAddr;
             copyDataOut          <= copyDataShifted or copyDataSaved;
@@ -1221,7 +1246,10 @@ begin
          -- synthesis translate_on
          
          if (reset = '1') then
-            stage_valid <= (others => '0');
+            stage_valid   <= (others => '0');
+            copyNext      <= '0';
+            copyBESaved   <= (others => '0');
+            copyDataSaved <= (others => '0');
          end if;
          
       end if;
@@ -1470,6 +1498,7 @@ begin
       error_texMode        => error_texMode,
       
       settings_otherModes  => settings_otherModes,
+      settings_colorImage  => settings_colorImage,
       settings_Convert     => settings_Convert, 
       settings_tile        => settings_tile_1,
       index_S              => texture_S_index,
