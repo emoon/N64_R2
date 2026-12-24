@@ -96,3 +96,16 @@ add_ghdl_test(vi tb_vi WITH_MEM
     ${CMAKE_SOURCE_DIR}/rtl/VI.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_vi.vhd
 )
+
+add_ghdl_test(cpu_instrcache tb_cpu_instrcache WITH_MEM
+    ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_instrcache.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_instrcache.vhd
+)
+
+add_ghdl_test(cpu_datacache tb_cpu_datacache WITH_MEM
+    ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/dcache_data.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_datacache.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_datacache.vhd
+)
