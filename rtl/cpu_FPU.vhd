@@ -440,9 +440,7 @@ begin
                   exceptionFPU <= '1';
                
             end case;
-         end if;
-         
-         if (OPgroup = 20 or OPgroup = 21) then
+         elsif (OPgroup = 20 or OPgroup = 21) then
             case (op) is
                          
                when OP_CVT_S    => 
@@ -456,6 +454,10 @@ begin
                   command_done <= '1';
                
             end case;
+         else
+            causeReset   <= '1';
+            command_done <= '1';
+            exceptionFPU <= '1';
          end if;
          
       end if;
@@ -478,7 +480,7 @@ begin
                transfer_data(24 downto 0) <= csr; 
             end if;
             
-         when x"3" | x"7" => -- DCFC1 / DCTC1
+         when x"3" | x"7" | x"9" | x"A" | x"B" | x"C" | x"D" | x"E" | x"F" => -- DCFC1 / DCTC1 / reserved COP1
             if (transfer_ena = '1') then
                exceptionFPU <= '1';  
                causeReset   <= '1';
@@ -765,9 +767,7 @@ begin
                         csr_cause_unimplemented <= '1';
 
                   end case;
-               end if;
-               
-               if (OPgroup = 20 or OPgroup = 21) then
+               elsif (OPgroup = 20 or OPgroup = 21) then
                
                   if (signed(command_op1) >= INT64_MAX or signed(command_op1) < INT64_MIN) then
                      exception_checkInputConvert2F <= bit64;
@@ -787,6 +787,8 @@ begin
                         csr_cause_unimplemented <= '1';
 
                   end case;
+               else
+                  csr_cause_unimplemented <= '1';
                end if;
                
                if (
@@ -829,7 +831,7 @@ begin
                   when x"1" => null; -- dmfc1
                   when x"2" => null; -- cfc1
                      
-                  when x"3" | x"7" => -- DCFC1 / DCTC1
+                  when x"3" | x"7" | x"9" | x"A" | x"B" | x"C" | x"D" | x"E" | x"F" => -- DCFC1 / DCTC1 / reserved COP1
                      csr_cause_unimplemented    <= '1';
                   
                   when x"4" => -- mtc1

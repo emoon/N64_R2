@@ -28,6 +28,7 @@ set(GHDL_MEM_ARGS
     --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/RamMLAB.vhd"
     --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/Shiftreg.vhd"
     --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/SyncFifoFallThrough.vhd"
+    --mem "${CMAKE_SOURCE_DIR}/rtl/SyncFifoFallThroughMLAB.vhd"
 )
 
 set(RDP_RTL_SOURCES
@@ -105,6 +106,23 @@ add_ghdl_test(cpu_cop0 tb_cpu_cop0 WITH_MEM
     ${CMAKE_SOURCE_DIR}/rtl/cpu_TLB_data.vhd
     ${CMAKE_SOURCE_DIR}/rtl/cpu_cop0.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_cop0.vhd
+)
+
+add_ghdl_test(cpu_fpu tb_cpu_fpu WITH_MEM
+    ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/export.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/dcache_data.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/cpu_mul_stub.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/divider.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_TLB_instr.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_TLB_data.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_cop0.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_instrcache.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_datacache.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_FPU_sqrt.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_FPU.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_fpu.vhd
 )
 
 add_ghdl_test(vi tb_vi WITH_MEM

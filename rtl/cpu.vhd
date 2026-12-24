@@ -2115,7 +2115,7 @@ begin
                               decode64Op := '1';
                            end if;
                         end if;
-                        if (COP1_enable = '0' or (decSource1(4) = '0' and decSource1(3 downto 0) > 8)) then
+                        if (COP1_enable = '0') then
                            decodeExcType           <= EXCTYPE_DECODE;
                            decodeExcCode           <= x"B";
                            decodeExcCOP            <= "01";
