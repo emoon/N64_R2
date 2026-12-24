@@ -596,6 +596,33 @@ pub unsafe fn set_lladdr(value: u64) {
     unsafe { write_cop0_64::<INDEX>(value) }
 }
 
+pub fn watch_lo() -> u32 {
+    const INDEX: u32 = RegisterIndex::WatchLo as u32;
+    unsafe { read_cop0::<INDEX>() }
+}
+
+/// # Safety
+/// Writing `WatchLo` with `R` (bit 1) or `W` (bit 0) set arms hardware data watchpoint exceptions
+/// on matching physical addresses; callers must ensure the target address is not accessed by the
+/// exception handler and restore `WatchLo` when done.
+pub unsafe fn set_watch_lo(value: u32) {
+    const INDEX: u32 = RegisterIndex::WatchLo as u32;
+    unsafe { write_cop0::<INDEX>(value) }
+}
+
+pub fn watch_hi() -> u32 {
+    const INDEX: u32 = RegisterIndex::WatchHi as u32;
+    unsafe { read_cop0::<INDEX>() }
+}
+
+/// # Safety
+/// Updates the upper physical address bits of the COP0 hardware watchpoint register; callers must
+/// coordinate with `set_watch_lo` and restore the original value when done.
+pub unsafe fn set_watch_hi(value: u32) {
+    const INDEX: u32 = RegisterIndex::WatchHi as u32;
+    unsafe { write_cop0::<INDEX>(value) }
+}
+
 pub fn xcontext() -> XContext {
     const INDEX: u32 = RegisterIndex::XContext as u32;
     XContext::new_with_raw_value(unsafe { read_cop0_64::<INDEX>() })
@@ -691,11 +718,13 @@ pub unsafe fn tlbwi() {
 }
 
 pub unsafe fn tlbr() {
-    unsafe { asm!("tlbr; nop; nop;") }
+    // VR4300 UM Table 19-1: TLBR -> MFC0 EntryLo/EntryHi/PageMask requires >= 3 intervening ops.
+    unsafe { asm!("tlbr; nop; nop; nop; nop;") }
 }
 
 pub fn tlbp() {
-    unsafe { asm!("nop; tlbp; nop;") }
+    // VR4300 UM Table 19-2: MTC0 EntryHi -> TLBP and TLBP -> MFC0 Index require >= 2 intervening ops.
+    unsafe { asm!("nop; nop; tlbp; nop; nop; nop;") }
 }
 
 #[repr(u32)]

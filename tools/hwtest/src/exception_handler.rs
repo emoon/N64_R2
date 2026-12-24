@@ -119,7 +119,7 @@ extern "C" fn exception_handler_generic() {
     naked_asm!("
             .set noat
             .set noreorder
-            addi $sp, $sp, -{CONTEXT_SIZE}
+            addi $sp, $sp, -{FRAME_SIZE}
             sd $1, 0 ($sp)
             sd $2, 8 ($sp)
             sd $3, 16 ($sp)
@@ -186,6 +186,7 @@ extern "C" fn exception_handler_generic() {
             sw $9, 328 ($sp)
             sw $10, 332 ($sp)
             sw $11, 336 ($sp)
+            sw $0, 340 ($sp) // zero ExceptionContext::padding before Rust reads *context
 
             // Call into compiled code. Pass stackpointer as argument
             dla $at, {CompiledFunction}
@@ -241,7 +242,7 @@ extern "C" fn exception_handler_generic() {
             ld $3, 16 ($sp)
             ld $2, 8 ($sp)
             ld $1, 0 ($sp)
-            addi $sp, $sp, {CONTEXT_SIZE}
+            addi $sp, $sp, {FRAME_SIZE}
             eret
    ", CompiledFunction = sym exception_handler_compiled,
         ExceptPCRegisterIndex = const cop0::RegisterIndex::ExceptPC as u32,
@@ -254,7 +255,7 @@ extern "C" fn exception_handler_generic() {
         EntryHiRegisterIndex = const cop0::RegisterIndex::EntryHi as u32,
         CauseRegisterIndex = const cop0::RegisterIndex::Cause as u32,
         StatusRegisterIndex = const cop0::RegisterIndex::Status as u32,
-        CONTEXT_SIZE = const ExceptionContext::SIZE);
+        FRAME_SIZE = const ExceptionContext::FRAME_SIZE);
 }
 
 extern "C" fn exception_handler_compiled(stackpointer: usize) -> usize {
@@ -324,7 +325,7 @@ extern "C" fn exception_handler_compiled(stackpointer: usize) -> usize {
     show_bluescreen_of_death(context);
 }
 
-pub fn set_exception_return_override(return_to: u64, status: u32) {
+pub extern "C" fn set_exception_return_override(return_to: u64, status: u32) {
     let mut guard = EXCEPTION_RETURN_OVERRIDE.lock();
     *guard = Some(ExceptionReturnOverride { return_to, status });
 }
@@ -340,6 +341,37 @@ pub fn drain_seen_exception() -> Option<(ExceptionContext, u32)> {
     *guard.deref_mut() = None;
     *EXCEPTION_RECOVERY_STREAK.lock() = 0;
     result
+}
+
+fn _catch_exception(
+    skip_instructions_on_hit: u64,
+    f: &mut dyn FnMut(),
+) -> Option<(ExceptionContext, u32)> {
+    let _ = drain_seen_exception();
+    {
+        let mut skip_guard = EXCEPTION_SKIP.lock();
+        assert!(skip_guard.is_none());
+        *skip_guard = Some(skip_instructions_on_hit);
+    }
+    f();
+    {
+        let mut skip_guard = EXCEPTION_SKIP.lock();
+        assert!(skip_guard.is_some());
+        *skip_guard = None;
+    }
+    clear_exception_return_override();
+    drain_seen_exception()
+}
+
+/// Runs `f` with silent exception recovery (skipping `skip_instructions_on_hit` instructions
+/// unless an explicit return override is active) and returns any captured exception.
+pub fn catch_exception<F: FnOnce()>(
+    skip_instructions_on_hit: u64,
+    f: F,
+) -> Option<(ExceptionContext, u32)> {
+    let mut f = Some(f);
+    let mut f = move || (f.take().unwrap())();
+    _catch_exception(skip_instructions_on_hit, &mut f)
 }
 
 pub fn expect_exception<F>(
@@ -365,19 +397,10 @@ where
         }
         drop(guard);
 
-        let mut skip_guard = EXCEPTION_SKIP.lock();
-        assert!(skip_guard.is_none());
-        *skip_guard = Some(skip_instructions_on_hit);
-        drop(skip_guard);
-
-        let result = f();
-
-        let mut skip_guard = EXCEPTION_SKIP.lock();
-        assert!(skip_guard.is_some());
-        *skip_guard = None;
-        drop(skip_guard);
-
-        let seen_exception_and_count = drain_seen_exception();
+        let mut result = Ok(());
+        let seen_exception_and_count = _catch_exception(skip_instructions_on_hit, &mut || {
+            result = f();
+        });
         match result {
             Ok(_) => match seen_exception_and_count {
                 None => Err(format!("Exception {:?} expected but none seen", code)),
@@ -582,4 +605,6 @@ pub struct ExceptionContext {
 
 impl ExceptionContext {
     pub const SIZE: usize = 344;
+    // 16-byte aligned stack frame size for MIPS64 N64 (S128) ABI calls into Rust.
+    pub const FRAME_SIZE: usize = (Self::SIZE + 15) & !15;
 }
