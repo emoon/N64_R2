@@ -162,6 +162,13 @@ verilate(tb_n64_pr_mem TOP_MODULE n64_pr_cart PREFIX Vn64_pr_cart
     VERILATOR_ARGS -Wall -O3)
 add_test(NAME n64_pr_mem COMMAND tb_n64_pr_mem)
 
+# Pipelined read burst throughput regression test for n64_pr_rdram (#34).
+add_executable(tb_n64_pr_rdram_pipe tb_n64_pr_rdram_pipe.cpp)
+verilate(tb_n64_pr_rdram_pipe TOP_MODULE n64_pr_rdram PREFIX Vn64_pr_rdram
+    SOURCES ${CMAKE_SOURCE_DIR}/rtl/r2/n64_cdc_fifo.sv ${CMAKE_SOURCE_DIR}/rtl/r2/n64_pr_rdram.sv
+    VERILATOR_ARGS -Wall -O3)
+add_test(NAME n64_pr_rdram_pipe COMMAND tb_n64_pr_rdram_pipe)
+
 # Unified PR persona wrapper (r2_n64_persona.sv) around n64top_stub.
 add_executable(tb_r2_n64_persona tb_r2_n64_persona.cpp)
 verilate(tb_r2_n64_persona TOP_MODULE R2_Amiga_Block PREFIX Vpersona
