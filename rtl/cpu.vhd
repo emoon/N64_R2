@@ -3083,7 +3083,7 @@ begin
 --############################### stage 4
 --##############################################################
 
-   cache_commandEnableD <= executeDCacheEnable when (stall = 0) else '0';
+   cache_commandEnableD <= executeDCacheEnable when (stall = 0 and executeNew = '1' and ce_93 = '1') else '0';
 
    icpu_datacache : entity work.cpu_datacache
    port map

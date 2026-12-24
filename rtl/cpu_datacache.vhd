@@ -305,24 +305,26 @@ begin
 
          ram_request       <= '0';
          writeback_ena     <= '0';
-         CachecommandDone  <= '0';
          tag_wren_cmd      <= '0';
          wb_done           <= '0';
-         writeTagEna       <= '0';
+         if (ce_93 = '1' or reset_93 = '1' or SS_reset = '1') then
+            CachecommandDone <= '0';
+            writeTagEna      <= '0';
+         end if;
          
          if (ce_fetch = '1') then
             tag_addr_1   <= tag_addr;
             tag_newEna   <= '0';
             if (tag_wren_a = '1') then
-               tag_newData  <= tag_data_a;
                if (tag_address_a = std_logic_vector(tag_addr(12 downto 4))) then
+                  tag_newData  <= tag_data_a;
                   tag_newEna   <= '1';
                end if;
             end if;
          else
             if (tag_wren_a = '1') then
-               tag_newData  <= tag_data_a;
                if (tag_address_a = std_logic_vector(tag_addr_1(12 downto 4))) then
+                  tag_newData  <= tag_data_a;
                   tag_newEna   <= '1';
                end if;
             end if;
@@ -343,6 +345,8 @@ begin
          if (SS_reset = '1') then
             state          <= CLEARCACHE;
             clearAddr      <= (others => '0');
+         elsif (reset_93 = '1' and state /= CLEARCACHE) then
+            state          <= IDLE;
          else
 
             case(state) is
@@ -364,7 +368,7 @@ begin
                   writeback_addr <= unsigned(tag_compare(19 downto 0)) & RW_addr(11 downto 4) & "0000";
                   
                   if ((read_ena = '1' or write_ena = '1') and read_hit = '0') then
-                     if (tag_compare(21) = '1') then
+                     if (tag_compare(21 downto 20) = "11") then
                         state          <= WRITEBACK1ADDR; 
                         tag_read_addr(3 downto 0) <= "0000";
                         fillNext       <= '1';
@@ -392,35 +396,39 @@ begin
                      state          <= COMMANDPROCESS;
                      isCommand      <= '1';
                      tag_read_addr(3 downto 0) <= "0000";
-                     writeTagValue  <= tag_compare(20) & tag_compare(21) & unsigned(tag_compare(19 downto 0)); -- valid & dirty & 20 bit address
+                     writeTagValue  <= tag_compare(20) & tag_compare(20) & unsigned(tag_compare(19 downto 0)); -- VR4300i PState: 11 if valid else 00
                   
                      case (CacheCommand) is
                      
                         when 5x"01" => -- dcache index write back invalidate
-                           if (tag_compare(21 downto 20) = "11") then
-                              state          <= WRITEBACK1ADDR; 
+                           if (tag_compare(20) = '1') then
+                              if (tag_compare(21) = '1') then
+                                 state       <= WRITEBACK1ADDR;
+                              end if;
+                              tag_wren_cmd   <= '1';
+                              tag_data_cmd   <= tag_compare(21) & '0' & std_logic_vector(RW_addr(31 downto 12));
                            end if;
-                           tag_wren_cmd    <= '1';
-                           tag_data_cmd    <= "00" & tag_compare(19 downto 0);
                            
                         when 5x"05" => -- dcache index load tag
                            writeTagEna <= '1';
                            
                         when 5x"09" => -- dcache index store tag 
                            tag_wren_cmd    <= '1';
-                           tag_data_cmd    <= TagLo_Dirty & TagLo_Valid & std_logic_vector(TagLo_Addr);
+                           tag_data_cmd    <= tag_compare(21) & TagLo_Valid & std_logic_vector(TagLo_Addr);
                            
                         when 5x"0D" => -- dcache create dirty exclusive
-                           if (tag_compare(21) = '1' and (tag_compare(20) = '0' or unsigned(tag_compare(19 downto 0)) /= RW_addr(31 downto 12))) then
-                              state          <= WRITEBACK1ADDR; 
+                           if (read_hit = '0') then
+                              if (tag_compare(21 downto 20) = "11") then
+                                 state       <= WRITEBACK1ADDR;
+                              end if;
+                              tag_wren_cmd   <= '1';
+                              tag_data_cmd   <= "01" & std_logic_vector(RW_addr(31 downto 12));
                            end if;
-                           tag_wren_cmd    <= '1';
-                           tag_data_cmd    <= "11" & std_logic_vector(RW_addr(31 downto 12));
                         
                         when 5x"11" => -- dcache hit invalidate
                            if (read_hit = '1') then
                               tag_wren_cmd    <= '1';
-                              tag_data_cmd    <= "00" & tag_compare(19 downto 0);
+                              tag_data_cmd    <= tag_compare(21) & '0' & tag_compare(19 downto 0);
                            end if;
                         
                         when 5x"15" => -- dcache hit write back invalidate
@@ -429,11 +437,11 @@ begin
                                  state          <= WRITEBACK1ADDR; 
                               end if;
                               tag_wren_cmd    <= '1';
-                              tag_data_cmd    <= "00" & tag_compare(19 downto 0);
+                              tag_data_cmd    <= tag_compare(21) & '0' & tag_compare(19 downto 0);
                            end if;
                         
                         when 5x"19" => -- dcache hit write back
-                           if (read_hit = '1' and tag_compare(21) = '1') then -- should this really check for dirty?
+                           if (read_hit = '1' and tag_compare(21) = '1') then
                               state          <= WRITEBACK1ADDR; 
                               tag_wren_cmd   <= '1';
                               tag_data_cmd   <= "01" & tag_compare(19 downto 0);
@@ -504,7 +512,7 @@ begin
                         if (writeMode = '1' and force_wb = '1') then
                            isWB <= '1';
                         end if;
-                     else
+                     elsif (isCommand = '0' or ce_93 = '1') then
                         state             <= IDLE;
                         CachecommandDone  <= isCommand;
                         wb_done           <= isWB;
@@ -512,11 +520,15 @@ begin
                   end if;
                   
                when COMMANDPROCESS =>
-                  state <= COMMANDDONE;
+                  if (ce_93 = '1') then
+                     state <= COMMANDDONE;
+                  end if;
                   
                when COMMANDDONE =>
-                  state             <= IDLE;
-                  CachecommandDone  <= '1';
+                  if (ce_93 = '1') then
+                     state             <= IDLE;
+                     CachecommandDone  <= '1';
+                  end if;
                   
             end case;  
             
