@@ -100,6 +100,26 @@ add_ghdl_test(si_pif tb_si_pif WITH_MEM
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_si_pif.vhd
 )
 
+add_ghdl_test(rdram_regs tb_rdram_regs WITH_MEM
+    ${CMAKE_SOURCE_DIR}/rtl/MI.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDRAMRegs.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdram_regs.vhd
+)
+
+add_ghdl_test(ai tb_ai
+    ${CMAKE_SOURCE_DIR}/rtl/AI.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_ai.vhd
+)
+
+add_ghdl_test(pi tb_pi WITH_MEM
+    ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/ram_tdp.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/ram_tdp_mixed.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/PI_DD.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/PI.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_pi.vhd
+)
+
 add_ghdl_test(cpu_cop0 tb_cpu_cop0 WITH_MEM
     ${CMAKE_SOURCE_DIR}/rtl/export.vhd
     ${CMAKE_SOURCE_DIR}/rtl/cpu_TLB_instr.vhd

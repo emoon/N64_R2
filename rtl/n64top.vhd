@@ -371,6 +371,7 @@ architecture arch of n64top is
    signal clearRepeat            : std_logic;
    signal repeatCount            : unsigned(6 downto 0);
    signal repeatOn               : std_logic;
+   signal upperMode              : std_logic;
    
    signal bus_VI_addr            : unsigned(19 downto 0); 
    signal bus_VI_dataWrite       : std_logic_vector(31 downto 0);
@@ -848,6 +849,9 @@ begin
       clk1x                => clk1x,        
       ce                   => ce_1x,           
       reset                => reset_intern_1x, 
+
+      RAMSIZE8             => RAMSIZE8,
+      upperMode            => upperMode,
                            
       bus_addr             => bus_RDR_addr,     
       bus_dataWrite        => bus_RDR_dataWrite,
@@ -870,6 +874,7 @@ begin
       clearRepeat          => clearRepeat,
       repeatCount          => repeatCount,
       repeatOn             => repeatOn,
+      upperMode            => upperMode,
                            
       bus_addr             => bus_MI_addr,     
       bus_dataWrite        => bus_MI_dataWrite,
@@ -1054,6 +1059,10 @@ begin
       bus_write            => bus_SI_write,    
       bus_dataRead         => bus_SI_dataRead, 
       bus_done             => bus_SI_done,
+
+      pif_bus_addr         => bus_PIF_addr,
+      pif_bus_read         => bus_PIF_read,
+      pif_bus_write        => bus_PIF_write,
       
       rdram_request        => rdram_request(DDR3MUX_SI),   
       rdram_rnw            => rdram_rnw(DDR3MUX_SI),       

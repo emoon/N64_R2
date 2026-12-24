@@ -30,6 +30,10 @@ entity SI is
       bus_write        : in  std_logic;
       bus_dataRead     : out std_logic_vector(31 downto 0) := (others => '0');
       bus_done         : out std_logic := '0';
+
+      pif_bus_addr     : in  unsigned(10 downto 0) := (others => '0');
+      pif_bus_read     : in  std_logic := '0';
+      pif_bus_write    : in  std_logic := '0';
       
       rdram_request    : out std_logic := '0';
       rdram_rnw        : out std_logic := '0'; 
@@ -77,11 +81,15 @@ architecture arch of SI is
    signal state                  : tState := IDLE;
    
    signal nextDMAisRead          : std_logic := '0';
+   signal nextDMAis4B            : std_logic := '0';
+   signal activeDMAis4B          : std_logic := '0';
    signal nextDMATime            : integer range 0 to 2047 := 0;
    signal pifIndex               : unsigned(5 downto 0) := (others => '0');
    signal dataLatch              : std_logic_vector(31 downto 0) := (others => '0');
+   signal wr4b_data              : std_logic_vector(31 downto 0) := (others => '0');
    signal wordHigh               : std_logic := '0';
    signal piframCheck            : unsigned(10 downto 0) := (others => '0');
+   signal pif_last_addr          : unsigned(10 downto 0) := (others => '0');
 
 begin 
 
@@ -112,6 +120,12 @@ begin
             SI_STATUS_IRQ           <= '0';
             
             state                   <= IDLE;
+            nextDMAisRead           <= '0';
+            nextDMAis4B             <= '0';
+            activeDMAis4B           <= '0';
+            nextDMATime             <= 0;
+            wr4b_data               <= (others => '0');
+            pif_last_addr           <= (others => '0');
             SIPIF_ramreq            <= '0';
             SIPIF_writeEna          <= '0';
             SIPIF_writeProc         <= '0';
@@ -126,6 +140,10 @@ begin
             SIPIF_writeEna   <= '0';
             SIPIF_writeProc  <= '0';
             SIPIF_readProc   <= '0';
+
+            if (pif_bus_read = '1' or pif_bus_write = '1') then
+               pif_last_addr <= pif_bus_addr(10 downto 2) & "00";
+            end if;
 
             -- bus read
             if (bus_read = '1') then
@@ -153,17 +171,43 @@ begin
                case (bus_addr(19 downto 2) & "00") is
                   when x"00000" => SI_DRAM_ADDR <= unsigned(bus_dataWrite(23 downto 2)) & "00";
                   when x"00004" => 
-                     SI_PIF_ADDR_RD64B  <= unsigned(bus_dataWrite(31 downto 1)) & '0';
-                     SI_STATUS_DMA_busy <= '1';
-                     nextDMAisRead      <= '1';
+                     if (SI_STATUS_DMA_busy = '1') then
+                        SI_STATUS_DMA_error <= '1';
+                     else
+                        SI_PIF_ADDR_RD64B  <= unsigned(bus_dataWrite(31 downto 1)) & '0';
+                        pif_last_addr      <= unsigned(bus_dataWrite(10 downto 2)) & "00";
+                        SI_STATUS_DMA_busy <= '1';
+                        nextDMAisRead      <= '1';
+                        nextDMAis4B        <= '0';
+                     end if;
+
+                  when x"00008" => -- SI_PIF_AD_WR4B: writes bus_dataWrite to latched PIF address and raises SI IRQ
+                     if (SI_STATUS_DMA_busy = '1') then
+                        SI_STATUS_DMA_error <= '1';
+                     else
+                        SI_STATUS_DMA_busy <= '1';
+                        nextDMAisRead      <= '0';
+                        nextDMAis4B        <= '1';
+                        wr4b_data          <= bus_dataWrite(7 downto 0) & bus_dataWrite(15 downto 8) &
+                                              bus_dataWrite(23 downto 16) & bus_dataWrite(31 downto 24);
+                        nextDMATime        <= 128;
+                     end if;
                      
                   when x"00010" => 
-                     SI_PIF_ADDR_WR64B  <= unsigned(bus_dataWrite(31 downto 1)) & '0';
-                     SI_STATUS_DMA_busy <= '1';
-                     nextDMAisRead      <= '0';
-                     nextDMATime        <= 2047;
+                     if (SI_STATUS_DMA_busy = '1') then
+                        SI_STATUS_DMA_error <= '1';
+                     else
+                        SI_PIF_ADDR_WR64B  <= unsigned(bus_dataWrite(31 downto 1)) & '0';
+                        pif_last_addr      <= unsigned(bus_dataWrite(10 downto 2)) & "00";
+                        SI_STATUS_DMA_busy <= '1';
+                        nextDMAisRead      <= '0';
+                        nextDMAis4B        <= '0';
+                        nextDMATime        <= 2047;
+                     end if;
                      
-                  when x"00018" => SI_STATUS_IRQ     <= '0';
+                  when x"00018" =>
+                     SI_STATUS_IRQ       <= '0';
+                     SI_STATUS_DMA_error <= '0';
                   when others   => null;                  
                end case;
                
@@ -179,7 +223,14 @@ begin
                when IDLE =>
                   pifIndex   <= (others => '0');
                   if (SI_STATUS_DMA_busy = '1') then
-                     if (nextDMAisRead = '1') then
+                     activeDMAis4B <= nextDMAis4B;
+                     if (nextDMAis4B = '1') then
+                        state        <= WRITE_TOPIF;
+                        SIPIF_ramreq <= '1';
+                        pifIndex     <= pif_last_addr(5 downto 0);
+                        piframCheck  <= pif_last_addr;
+                        dataLatch    <= wr4b_data;
+                     elsif (nextDMAisRead = '1') then
                         state           <= READ_WAITPIFPROC;
                         SIPIF_readProc  <= '1';
                         piframCheck     <= SI_PIF_ADDR_RD64B(10 downto 0);
@@ -275,7 +326,15 @@ begin
                      pifIndex        <= pifIndex + 1;
                      piframCheck     <= piframCheck + 1;
                      if (pifIndex(1 downto 0) = "11") then
-                        if (pifIndex(5 downto 2) = "1111") then
+                        if (activeDMAis4B = '1') then
+                           SIPIF_ramreq <= '0';
+                           if (piframCheck >= 16#7C0# and pifIndex(5 downto 2) = "1111") then
+                              state           <= WRITE_WAITPIFPROC;
+                              SIPIF_writeProc <= '1';
+                           else
+                              state <= WAITDONE;
+                           end if;
+                        elsif (pifIndex(5 downto 2) = "1111") then
                            state           <= WRITE_WAITPIFPROC;
                            SIPIF_ramreq    <= '0';
                            SIPIF_writeProc <= '1';

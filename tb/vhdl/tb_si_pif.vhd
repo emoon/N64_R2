@@ -19,7 +19,9 @@ end entity tb_si_pif;
 architecture sim of tb_si_pif is
    constant SI_REG_DRAM_ADDR      : unsigned(19 downto 0) := x"00000";
    constant SI_REG_PIF_ADDR_RD64B : unsigned(19 downto 0) := x"00004";
+   constant SI_REG_PIF_ADDR_WR4B  : unsigned(19 downto 0) := x"00008";
    constant SI_REG_PIF_ADDR_WR64B : unsigned(19 downto 0) := x"00010";
+   constant SI_REG_PIF_ADDR_RD4B  : unsigned(19 downto 0) := x"00014";
    constant SI_REG_STATUS         : unsigned(19 downto 0) := x"00018";
 
    constant PIF_RAM_BASE_DMA      : std_logic_vector(31 downto 0) := x"1FC007C0";
@@ -66,12 +68,14 @@ architecture sim of tb_si_pif is
    signal tb_rdram_wbyte   : std_logic_vector(7 downto 0) := (others => '0');
 
    -- PIF CPU bus & status
-   signal pif_error        : std_logic;
-   signal pif_isIdle       : std_logic;
-   signal pif_bus_addr     : unsigned(10 downto 0) := (others => '0');
-   signal pif_bus_read     : std_logic := '0';
-   signal pif_bus_dataRead : std_logic_vector(31 downto 0);
-   signal pif_bus_done     : std_logic;
+   signal pif_error         : std_logic;
+   signal pif_isIdle        : std_logic;
+   signal pif_bus_addr      : unsigned(10 downto 0) := (others => '0');
+   signal pif_bus_dataWrite : std_logic_vector(31 downto 0) := (others => '0');
+   signal pif_bus_read      : std_logic := '0';
+   signal pif_bus_write     : std_logic := '0';
+   signal pif_bus_dataRead  : std_logic_vector(31 downto 0);
+   signal pif_bus_done      : std_logic;
 
    -- PIF <-> Joybus mock
    signal command_start      : std_logic;
@@ -120,6 +124,10 @@ begin
          bus_write        => si_bus_write,
          bus_dataRead     => si_bus_dataRead,
          bus_done         => si_bus_done,
+
+         pif_bus_addr     => pif_bus_addr,
+         pif_bus_read     => pif_bus_read,
+         pif_bus_write    => pif_bus_write,
 
          rdram_request    => rdram_request,
          rdram_rnw        => rdram_rnw,
@@ -183,9 +191,9 @@ begin
          SIPIF_ProcDone     => sipif_procDone,
 
          bus_addr           => pif_bus_addr,
-         bus_dataWrite      => (others => '0'),
+         bus_dataWrite      => pif_bus_dataWrite,
          bus_read           => pif_bus_read,
-         bus_write          => '0',
+         bus_write          => pif_bus_write,
          bus_dataRead       => pif_bus_dataRead,
          bus_done           => pif_bus_done,
 
@@ -301,6 +309,13 @@ begin
          tb_rdram_wr <= '0';
       end procedure;
 
+      procedure rdram_poke_word(byte_addr : natural; val : std_logic_vector(31 downto 0)) is
+      begin
+         for i in 0 to 3 loop
+            rdram_poke_byte(byte_addr + i, val((3 - i) * 8 + 7 downto (3 - i) * 8));
+         end loop;
+      end procedure;
+
       procedure si_write(reg : unsigned(19 downto 0); val : std_logic_vector(31 downto 0)) is
       begin
          si_bus_addr      <= reg;
@@ -342,16 +357,38 @@ begin
          val := pif_bus_dataRead;
       end procedure;
 
+      -- Mirrors memorymux.vhd bus_PIF_dataWrite byte ordering (byte 0 in bits 7..0).
+      procedure pif_write_word(addr : unsigned(10 downto 0); val : std_logic_vector(31 downto 0)) is
+         variable guard : natural := 0;
+      begin
+         pif_bus_addr      <= addr;
+         pif_bus_dataWrite <= val(7 downto 0) & val(15 downto 8) & val(23 downto 16) & val(31 downto 24);
+         pif_bus_write     <= '1';
+         tick;
+         pif_bus_write <= '0';
+         while pif_bus_done = '0' loop
+            tick;
+            guard := guard + 1;
+            assert guard < 1000
+               report "Timed out waiting for PIF bus write at 0x" & to_hstring(addr)
+               severity failure;
+         end loop;
+         -- Hold bus_addr/bus_dataWrite for one extra cycle while PIF's registered
+         -- pifram_wren commits into iPIFRAM (matching memorymux WAITSLOW hold).
+         tick;
+      end procedure;
+
       procedure run_si_dma(
          label_str : string;
          dram_addr : std_logic_vector(31 downto 0);
-         cmd_reg   : unsigned(19 downto 0)
+         cmd_reg   : unsigned(19 downto 0);
+         pif_addr  : std_logic_vector(31 downto 0) := PIF_RAM_BASE_DMA
       ) is
          variable guard  : natural := 0;
          variable status : std_logic_vector(31 downto 0);
       begin
          si_write(SI_REG_DRAM_ADDR, dram_addr);
-         si_write(cmd_reg, PIF_RAM_BASE_DMA);
+         si_write(cmd_reg, pif_addr);
          while si_irq = '0' loop
             assert pif_error = '0'
                report label_str & ": unexpected pif_error during DMA"
@@ -383,6 +420,13 @@ begin
             report label_str & ": RDRAM[0x" & to_hstring(to_unsigned(byte_addr, 12)) &
                    "] expected 0x" & to_hstring(expected) & ", got 0x" & to_hstring(got)
             severity error;
+      end procedure;
+
+      procedure check_rdram_word(label_str : string; byte_addr : natural; expected : std_logic_vector(31 downto 0)) is
+      begin
+         for i in 0 to 3 loop
+            check_rdram_byte(label_str, byte_addr + i, expected((3 - i) * 8 + 7 downto (3 - i) * 8));
+         end loop;
       end procedure;
 
       procedure poke_joybus_status_block(base_addr : natural; ctrl_byte : std_logic_vector(7 downto 0)) is
@@ -564,6 +608,110 @@ begin
          report "PIF init command 0x20 expected control byte 0x80, got 0x" &
                 to_hstring(pif_word(7 downto 0))
          severity error;
+
+      -- 8. SI_DMA_4B_EXT regression (hwtest v2):
+      --    Direct PIF RAM writes latch PIF address (0x7E0 then 0x7E4). Writing
+      --    0x1FC007E0 to SI_PIF_AD_WR4B writes that word to the latched address
+      --    (0x7E4, leaving 0x7E0 untouched) and asserts SI IRQ. Writing
+      --    SI_PIF_AD_RD4B does not overwrite RDRAM and does not raise SI IRQ.
+      rdram_poke_word(16#200#, x"24681357");
+      pif_write_word(11x"7E0", x"00000000");
+      pif_write_word(11x"7E4", x"5A5AA5A5");
+
+      run_si_dma("SI_DMA_4B_EXT", x"00000200", SI_REG_PIF_ADDR_WR4B, x"1FC007E0");
+
+      pif_read_word(11x"7E0", pif_word);
+      assert pif_word = x"00000000"
+         report "SI_DMA_4B_EXT: expected wr4_pif=0x00000000, got 0x" & to_hstring(pif_word)
+         severity error;
+
+      pif_read_word(11x"7E4", pif_word);
+      assert pif_word = x"1FC007E0"
+         report "SI_DMA_4B_EXT: expected wr4_adj=0x1FC007E0, got 0x" & to_hstring(pif_word)
+         severity error;
+
+      -- RD4B leaves RDRAM intact and does not raise SI IRQ.
+      pif_write_word(11x"7E4", x"CAFEBABE");
+      rdram_poke_word(16#210#, x"DEADBEEF");
+      rdram_poke_word(16#214#, x"A5A55A5A");
+
+      si_write(SI_REG_DRAM_ADDR, x"00000210");
+      si_write(SI_REG_PIF_ADDR_RD4B, x"1FC007E4");
+      for i in 0 to 255 loop
+         tick;
+      end loop;
+
+      si_read(SI_REG_STATUS, reg_val);
+      assert si_irq = '0' and reg_val(0) = '0' and reg_val(12) = '0'
+         report "SI_DMA_4B_EXT: expected rd4_irq=0 and DMA_busy=0 after RD4B, got 0x" & to_hstring(reg_val)
+         severity error;
+      check_rdram_word("RD4B_DRAM", 16#210#, x"DEADBEEF");
+      check_rdram_word("RD4B_ADJ",  16#214#, x"A5A55A5A");
+
+      -- WR4B when latched PIF address is in PIF ROM (< 0x7C0) must still raise IRQ
+      -- without corrupting PIF RAM word 0x7C0.
+      pif_write_word(11x"7C0", x"11223344");
+      pif_read_word(11x"000", pif_word); -- latch PIF ROM address 0x000
+      run_si_dma("SI_WR4B_PIFROM", x"00000200", SI_REG_PIF_ADDR_WR4B, x"DEADBEEF");
+      pif_read_word(11x"7C0", pif_word);
+      assert pif_word = x"11223344"
+         report "SI_WR4B_PIFROM: PIF RAM word 0x7C0 was clobbered, got 0x" & to_hstring(pif_word)
+         severity error;
+
+      -- 9. Overlapping WR4B issued mid-way through a 64-byte WR64B transfer MUST NOT
+      --    truncate the active 64-byte transfer; DMA_error (bit 3) flags the overlap
+      --    and all 64 bytes still reach PIF RAM intact.
+      for i in 0 to 62 loop
+         rdram_poke_byte(16#240# + i, std_logic_vector(to_unsigned(16#90# + i, 8)));
+      end loop;
+      rdram_poke_byte(16#240# + 63, x"00");
+
+      si_write(SI_REG_DRAM_ADDR, x"00000240");
+      si_write(SI_REG_PIF_ADDR_WR64B, PIF_RAM_BASE_DMA);
+      -- Wait until WR64B is actively streaming bytes into PIF RAM, then issue overlapping WR4B.
+      for i in 0 to 12 loop
+         tick;
+      end loop;
+      si_write(SI_REG_PIF_ADDR_WR4B, x"BAD0BEEF");
+
+      guard := 0;
+      while si_irq = '0' loop
+         assert pif_error = '0'
+            report "SI_WR64B_OVERLAP: unexpected pif_error"
+            severity error;
+         tick;
+         guard := guard + 1;
+         assert guard < 40000
+            report "SI_WR64B_OVERLAP: timed out waiting for 64B write completion"
+            severity failure;
+      end loop;
+
+      si_read(SI_REG_STATUS, reg_val);
+      assert reg_val(0) = '0' and reg_val(3) = '1' and reg_val(12) = '1'
+         report "SI_WR64B_OVERLAP: expected DMA_busy=0 DMA_error=1 IRQ=1, got 0x" & to_hstring(reg_val)
+         severity error;
+      si_write(SI_REG_STATUS, x"00000000");
+
+      -- Read all 16 PIF RAM words directly over CPU bus and verify all 64 bytes
+      -- (including final zero control byte 0x3F) arrived intact.
+      for w in 0 to 15 loop
+         pif_read_word(to_unsigned(16#7C0# + w * 4, 11), pif_word);
+         if w < 15 then
+            reg_val := std_logic_vector(to_unsigned(16#90# + w * 4 + 0, 8)) &
+                       std_logic_vector(to_unsigned(16#90# + w * 4 + 1, 8)) &
+                       std_logic_vector(to_unsigned(16#90# + w * 4 + 2, 8)) &
+                       std_logic_vector(to_unsigned(16#90# + w * 4 + 3, 8));
+         else
+            reg_val := std_logic_vector(to_unsigned(16#90# + 60, 8)) &
+                       std_logic_vector(to_unsigned(16#90# + 61, 8)) &
+                       std_logic_vector(to_unsigned(16#90# + 62, 8)) &
+                       x"00";
+         end if;
+         assert pif_word = reg_val
+            report "SI_WR64B_OVERLAP: PIF word " & integer'image(w) &
+                   " expected 0x" & to_hstring(reg_val) & ", got 0x" & to_hstring(pif_word)
+            severity error;
+      end loop;
 
       report "tb_si_pif PASSED";
       wait;

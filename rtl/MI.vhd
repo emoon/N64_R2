@@ -17,6 +17,7 @@ entity MI is
       clearRepeat      : in  std_logic;
       repeatCount      : out unsigned(6 downto 0);
       repeatOn         : out std_logic;
+      upperMode        : out std_logic;
       
       bus_addr         : in  unsigned(19 downto 0); 
       bus_dataWrite    : in  std_logic_vector(31 downto 0);
@@ -55,6 +56,7 @@ begin
               
    repeatCount <= unsigned(MI_MODE_REPEATCOUNT);
    repeatOn    <= MI_MODE_REPEAT;
+   upperMode   <= MI_MODE_UPPER;
 
    process (clk1x)
    begin

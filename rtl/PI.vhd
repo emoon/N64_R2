@@ -142,6 +142,7 @@ architecture arch of PI is
    signal bus_cart_write_latched : std_logic := '0';  
    
    signal dma_isflashread        : std_logic := '0';
+   signal dma_isopenbus          : std_logic := '0';
 
    signal PI_BSD_LAT             : unsigned(7 downto 0);
    signal PI_BSD_PWD             : unsigned(7 downto 0);
@@ -152,6 +153,7 @@ architecture arch of PI is
    signal PI_CART_pagemask       : unsigned(17 downto 0);
    signal PI_CART_page           : unsigned(17 downto 0);
    signal PI_CART_valid          : std_logic := '0';
+   signal cart_page_changed      : std_logic;
    signal cart_page_miss         : std_logic;
    signal page_wait              : unsigned(8 downto 0) := (others => '0');
    signal dma_reset              : std_logic;
@@ -211,8 +213,9 @@ begin
    bus_cart_dataRead <= pi_bus_cart_dataRead;
    bus_cart_done     <= pi_bus_cart_done;
 
-   dma_reset      <= '1' when (bus_reg_write = '1' and (bus_reg_addr(19 downto 2) & "00") = x"00010" and bus_reg_dataWrite(0) = '1') else '0';
-   cart_page_miss <= '1' when (FASTROM = '0' and (PI_CART_valid = '0' or ((PI_CART_ADDR(17 downto 0) and PI_CART_pagemask) /= (PI_CART_page and PI_CART_pagemask)))) else '0';
+   dma_reset         <= '1' when (bus_reg_write = '1' and (bus_reg_addr(19 downto 2) & "00") = x"00010" and bus_reg_dataWrite(0) = '1') else '0';
+   cart_page_changed <= '1' when (PI_CART_valid = '0' or ((PI_CART_ADDR(17 downto 0) and PI_CART_pagemask) /= (PI_CART_page and PI_CART_pagemask))) else '0';
+   cart_page_miss    <= '1' when (FASTROM = '0' and cart_page_changed = '1') else '0';
 
    dd_service_enable   <= '1' when state = IDLE else '0';
    dd_dma_read_prepare <= '1' when state = DMA_READDD and dma_reset = '0' else '0';
@@ -335,6 +338,7 @@ begin
                
             state                   <= IDLE;
             dma_abort               <= '0';
+            dma_isopenbus           <= '0';
             page_wait               <= (others => '0');
             writtenTime             <= 0;
                
@@ -463,7 +467,8 @@ begin
             
                when IDLE =>
                
-                  flash_addrB  <= (others => '0');
+                  flash_addrB   <= (others => '0');
+                  dma_isopenbus <= '0';
                   
                   if (dd_hold_pi = '1') then
                      null;
@@ -693,13 +698,19 @@ begin
                         rom_slow_sum  <= rom_slow_sum + to_integer(PI_BSD_LAT) + 15;
                         page_wait     <= resize(PI_BSD_LAT, 9) + to_unsigned(14, 9);
                      else
-                        state         <= DMA_READCART;
-                        sdram_request <= '1';
-                        sdram_rnw     <= '1';
+                        state           <= DMA_READCART;
+                        sdram_request   <= '1';
+                        sdram_rnw       <= '1';
 
                         dma_isflashread <= '0';
+                        dma_isopenbus   <= '0';
 
                         rom_slow_sum <= rom_slow_sum + to_integer(PI_BSD_PWD) + to_integer(PI_BSD_RLS) + 2;
+
+                        if (cart_page_changed = '1') then
+                           PI_CART_page  <= PI_CART_ADDR(17 downto 0);
+                           PI_CART_valid <= '1';
+                        end if;
 
                         if (dd_dma_reg_selected = '1') then -- DD registers
                            state         <= DMA_READDD;
@@ -708,22 +719,26 @@ begin
                            -- Source the IPL aperture from the dedicated DDR copy, not SDRAM.
                            state         <= DMA_READCART;
                            sdram_request <= '0';
-                        elsif (PI_CART_ADDR(28 downto 0) < 16#08000000#) then
-                           null;
+                        elsif (PI_CART_ADDR(28 downto 0) < 16#08000000#) then -- unmapped Domain 2 / non-DD
+                           sdram_request <= '0';
+                           dma_isopenbus <= '1';
                         elsif (PI_CART_ADDR(28 downto 0) < 16#10000000#) then -- SRAM+FLASH
                            if (SAVETYPE = "011") then
                               sdram_address <= (11x"0" & PI_CART_ADDR(14 downto 1) & '0') + to_unsigned(16#400000#, 27);
+                           elsif (SAVETYPE = "100" or SAVETYPE = "101") then
+                              sdram_address <= (9x"0" & PI_CART_ADDR(16 downto 1) & '0') + to_unsigned(16#400000#, 27);
+                              if (SAVETYPE = "101") then
+                                 dma_isflashread <= '1';
+                              end if;
                            else
-                              sdram_address <= (9x"0" &  PI_CART_ADDR(16 downto 1) & '0') + to_unsigned(16#400000#, 27);
+                              sdram_request <= '0';
+                              dma_isopenbus <= '1';
                            end if;
-                           if (SAVETYPE = "101") then
-                              dma_isflashread <= '1';
-                           end if;
-                        elsif (PI_CART_ADDR(28 downto 0) < (16#10000000# + to_integer(cartSize))) then -- game rom
+                        elsif (PI_CART_ADDR(28 downto 0) < (16#10000000# + to_integer(cartSize)) and cartAvailable = '1') then -- game rom
                            sdram_address <= (PI_CART_ADDR(26 downto 1) & '0') + to_unsigned(16#1000000#, 27);
-                        else
-                           --report "Openbus DMA read not implemented" severity failure;
-                           error_PI      <= '1';
+                        else -- unmapped Domain 1 / open bus
+                           sdram_request <= '0';
+                           dma_isopenbus <= '1';
                         end if;
                      end if;
                   elsif (PIfifo_nearfull = '0') then
@@ -809,7 +824,8 @@ begin
                   end if;
 
                when DMA_READCART =>
-                  if (((dma_abort = '1' or dd_dma_ipl_selected = '0') and sdram_done = '1') or dd_dma_ipl_done = '1') then
+                  if (dma_isopenbus = '1' or ((dma_abort = '1' or dd_dma_ipl_selected = '0') and sdram_done = '1') or dd_dma_ipl_done = '1') then
+                     dma_isopenbus <= '0';
                      if (dma_abort = '1' or dma_reset = '1') then
                         dma_abort <= '0';
                         state     <= IDLE;
@@ -850,7 +866,10 @@ begin
                            report "Unaligned PI DMA write" severity failure;
                         end if;
 
-                        if (dd_dma_ipl_done = '1') then
+                        if (dma_isopenbus = '1') then
+                           -- AD16 open-bus DMA returns the low 16 bits of the latched page address.
+                           dma_readData := byteswap16(std_logic_vector(PI_CART_page(15 downto 0)));
+                        elsif (dd_dma_ipl_done = '1') then
                            -- IPL aperture sourced from the DDR copy: raw big-endian
                            -- halfword selected by the cart address, matching the
                            -- byte-copy semantics of the SDRAM cartridge DMA path.
