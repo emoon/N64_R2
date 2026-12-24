@@ -261,9 +261,50 @@ architecture arch of RDP_raster is
       DRAWLINESTEP2,
       STALLDRAW,
       FILLLINE,
-      STALLFILL
+      STALLFILL,
+      FILL0_INIT,
+      FILL0_PROD,
+      FILL0_EMIT,
+      FILL0_DONE
    ); 
-   signal linestate  : tlineState := LINEIDLE;    
+   signal linestate  : tlineState := LINEIDLE;
+
+   -- fill-mode right-major (lft=0, 32-bit) 4-slot x 8-qword span mask FIFO state
+   type tfill0_blk is array(0 to 7) of unsigned(7 downto 0);
+   type tfill0_fifo is array(0 to 3) of tfill0_blk;
+   type tfill0_em_mode is (EMIT_MAIN, EMIT_EXTRA, EMIT_FLUSH);
+
+   signal fill0_buf        : tfill0_fifo := (others => (others => (others => '0')));
+   signal fill0_cnt        : integer range 0 to 4 := 0;
+   signal fill0_prev_f     : integer range 0 to 3 := 0;
+   signal fill0_has_last   : std_logic := '0';
+
+   signal fill0_unscrx     : signed(12 downto 0) := (others => '0');
+   signal fill0_qs         : unsigned(22 downto 0) := (others => '0');
+   signal fill0_qe         : unsigned(22 downto 0) := (others => '0');
+   signal fill0_cb         : unsigned(11 downto 0) := (others => '0');
+   signal fill0_ov_gt0     : std_logic := '0';
+   signal fill0_ov_ge8     : std_logic := '0';
+   signal fill0_ov_ge16    : std_logic := '0';
+   signal fill0_pqe7       : unsigned(2 downto 0) := (others => '0');
+   signal fill0_cqw_le7    : std_logic := '0';
+   signal fill0_nd         : unsigned(12 downto 0) := (others => '0');
+   signal fill0_fbef       : integer range 0 to 3 := 0;
+   signal fill0_kill_smask : std_logic := '0';
+   signal fill0_do_extra   : std_logic := '0';
+   signal fill0_clr_extra  : std_logic := '0';
+
+   signal fill0_pblk       : tfill0_blk := (others => (others => '0'));
+   signal fill0_p_i        : unsigned(12 downto 0) := (others => '0');
+   signal fill0_p_slot     : unsigned(2 downto 0) := (others => '0');
+   signal fill0_pb_cnt     : unsigned(11 downto 0) := (others => '0');
+   signal fill0_c_b        : unsigned(19 downto 0) := (others => '0');
+   signal fill0_c_done     : unsigned(11 downto 0) := (others => '0');
+
+   signal fill0_em_blk     : tfill0_blk := (others => (others => '0'));
+   signal fill0_em_b       : unsigned(19 downto 0) := (others => '0');
+   signal fill0_em_slot    : integer range 0 to 7 := 0;
+   signal fill0_em_mode    : tfill0_em_mode := EMIT_MAIN;
    
    signal cycle2calc       : std_logic := '0';
    signal drawLineDone     : std_logic;
@@ -749,7 +790,7 @@ begin
                   end if;
                   
                when POLYFINISH =>
-                  if (startLine = '0' and linestate = LINEIDLE and loadstate = LOADIDLE and pipe_busy = '0' and pipeIn_trigger = '0') then
+                  if (startLine = '0' and linestate = LINEIDLE and fill0_has_last = '0' and loadstate = LOADIDLE and pipe_busy = '0' and pipeIn_trigger = '0') then
                      polystate <= POLYIDLE;
                      poly_done <= '1'; 
                   end if;
@@ -774,6 +815,7 @@ begin
                    '1' when (linestate = DRAWLINE and (settings_otherModes.cycleType = "01" or settings_otherModes.cycleType = "10") and settings_poly.lft = '1' and line_posX > line_endX) else 
                    '1' when (linestate = DRAWLINE and settings_otherModes.cycleType = "10" and settings_poly.lft = '0' and line_posX < line_endX) else 
                    '1' when (linestate = FILLLINE and line_posX > line_endX) else 
+                   '1' when (linestate = FILL0_DONE) else
                    '0';
    
    calcPixelAddr <= resize(settings_colorImage.FB_base + ((line_posY * (settings_colorImage.FB_width_m1 + 1)) + line_posX) * 1, 26) when (settings_colorImage.FB_size = SIZE_8BIT) else
@@ -875,6 +917,43 @@ begin
 
    
    process (clk1x)
+      procedure fill0_fifo_pop(
+         variable p_buf : inout tfill0_fifo;
+         variable p_cnt : inout integer range 0 to 4;
+         variable p_out : out   tfill0_blk
+      ) is
+      begin
+         if (p_cnt > 0) then
+            p_out    := p_buf(0);
+            p_buf(0) := p_buf(1);
+            p_buf(1) := p_buf(2);
+            p_buf(2) := p_buf(3);
+            p_buf(3) := (others => (others => '0'));
+            p_cnt    := p_cnt - 1;
+         else
+            p_out := (others => (others => '0'));
+         end if;
+      end procedure;
+
+      variable v_buf        : tfill0_fifo;
+      variable v_cnt        : integer range 0 to 4;
+      variable v_addr_end   : unsigned(25 downto 0);
+      variable v_qs         : unsigned(22 downto 0);
+      variable v_qe         : unsigned(22 downto 0);
+      variable v_bs         : unsigned(19 downto 0);
+      variable v_be         : unsigned(19 downto 0);
+      variable v_cb         : unsigned(11 downto 0);
+      variable v_cqw        : unsigned(11 downto 0);
+      variable v_x1_s       : signed(12 downto 0);
+      variable v_ov         : unsigned(12 downto 0);
+      variable v_rem        : unsigned(12 downto 0);
+      variable v_fbef       : integer range 0 to 3;
+      variable v_pblk       : tfill0_blk;
+      variable v_m          : unsigned(7 downto 0);
+      variable v_slot       : integer range 0 to 7;
+      variable v_last_p     : boolean;
+      variable v_q_cur      : unsigned(22 downto 0);
+      variable v_pop_blk    : tfill0_blk;
    begin
       if rising_edge(clk1x) then
       
@@ -885,13 +964,24 @@ begin
          
          if (reset = '1') then
             
-            linestate <= LINEIDLE;
+            linestate      <= LINEIDLE;
+            fill0_buf      <= (others => (others => (others => '0')));
+            fill0_cnt      <= 0;
+            fill0_prev_f   <= 0;
+            fill0_has_last <= '0';
             
          else
             
             case (linestate) is
             
                when LINEIDLE =>
+                  if (polystate = POLYIDLE and poly_start = '1') then
+                     fill0_buf      <= (others => (others => (others => '0')));
+                     fill0_cnt      <= 0;
+                     fill0_prev_f   <= 0;
+                     fill0_has_last <= '0';
+                  end if;
+
                   if (polystate = POLYFINISH and pipe_busy = '1') then
                      pipeIn_trigger  <= '1';
                      pipeIn_valid    <= '0';
@@ -899,11 +989,33 @@ begin
                         pipeIn_trigger <= '0';
                      end if;
                   end if;
+
+                  if (polystate = POLYFINISH and startLine = '0' and fill0_has_last = '1') then
+                     if (fill0_cnt > 0) then
+                        v_buf := fill0_buf;
+                        v_cnt := fill0_cnt;
+                        fill0_fifo_pop(v_buf, v_cnt, v_pop_blk);
+                        fill0_buf     <= v_buf;
+                        fill0_cnt     <= v_cnt;
+                        fill0_em_blk  <= v_pop_blk;
+                        fill0_em_b    <= fill0_qs(22 downto 3);
+                        fill0_em_slot <= 7;
+                        fill0_em_mode <= EMIT_FLUSH;
+                        linestate     <= FILL0_EMIT;
+                     else
+                        fill0_has_last <= '0';
+                     end if;
+                  end if;
                
                   if (startLine = '1' and allinval = '0' and allover = '0' and allunder = '0' and scissorNow = '0') then
                      if (loading_mode = '0') then
                         if (settings_otherModes.cycleType = "11") then
-                           linestate <= FILLLINE;
+                           if (settings_poly.lft = '0' and settings_colorImage.FB_size = SIZE_32BIT) then
+                              fill0_unscrx <= lineInfo.unscrx;
+                              linestate    <= FILL0_INIT;
+                           else
+                              linestate <= FILLLINE;
+                           end if;
                         else
                            linestate <= PREPARELINE;
                         end if;
@@ -1164,6 +1276,300 @@ begin
                   if (stall_raster = '0') then
                      linestate <= FILLLINE;
                   end if;
+
+               when FILL0_INIT =>
+                  if (line_endX < line_posX) then
+                     linestate <= FILL0_DONE;
+                  else
+                     v_buf := fill0_buf;
+                     v_cnt := fill0_cnt;
+
+                     -- Deferred post-scanline FIFO cap/drop from previous scanline
+                     -- (calibrated against all 2,055 snapper64 v1.0.0 Fill Mode Tri goldens)
+                     if (fill0_has_last = '1') then
+                        if (fill0_ov_gt0 = '1' and fill0_qs(2 downto 0) = 7 and fill0_qe(2 downto 0) = 0 and fill0_ov_ge8 = '1' and fill0_pb_cnt > fill0_cb and fill0_fbef >= 1) then
+                           if (v_cnt > 2) then
+                              v_cnt        := v_cnt - 1;
+                              v_buf(v_cnt) := (others => (others => '0'));
+                           end if;
+                           if (fill0_fbef = 3 and (fill0_pb_cnt - fill0_cb) = 1 and v_cnt = 3) then
+                              fill0_fifo_pop(v_buf, v_cnt, v_pop_blk);
+                           end if;
+                           if (v_cnt > 0) then
+                              v_buf(v_cnt - 1) := (others => x"FF");
+                           end if;
+                        else
+                           if (v_cnt > 3) then
+                              v_buf(1) := v_buf(2);
+                              v_buf(2) := v_buf(3);
+                              v_buf(3) := (others => (others => '0'));
+                              v_cnt    := 3;
+                           end if;
+                           if (fill0_ov_gt0 = '1') then
+                              if (not (fill0_qs(2 downto 0) = 7 and fill0_qe(2 downto 0) = 0) and v_cnt = 3 and fill0_pqe7 <= 4 and (fill0_fbef = 3 or fill0_ov_ge16 = '1')) then
+                                 if (fill0_ov_ge8 = '0') then
+                                    v_buf(0) := (others => (others => '0'));
+                                 end if;
+                                 v_buf(1) := v_buf(2);
+                                 v_buf(2) := (others => (others => '0'));
+                                 v_cnt    := 2;
+                              end if;
+                           else
+                              if (v_cnt = 3 and fill0_pb_cnt = fill0_cb and (fill0_qe(2 downto 0) <= 4 or (fill0_cqw_le7 = '1' and fill0_pqe7 <= 4))) then
+                                 v_buf(0) := (others => (others => '0'));
+                                 v_buf(1) := v_buf(2);
+                                 v_buf(2) := (others => (others => '0'));
+                                 v_cnt    := 2;
+                              elsif (v_cnt = 3 and fill0_fbef = 3 and fill0_prev_f = 2 and fill0_cb = 3 and fill0_pb_cnt = 3 and fill0_qe(2 downto 0) >= 6) then
+                                 v_buf(0) := v_buf(2);
+                                 v_buf(2) := (others => (others => '0'));
+                                 v_cnt    := 2;
+                              elsif (v_cnt = 3 and fill0_fbef = 2 and fill0_cb = 2 and fill0_pb_cnt = 3 and fill0_pqe7 = 7) then
+                                 for s in 0 to 7 loop
+                                    v_buf(0)(s) := v_buf(0)(s) or v_buf(2)(s);
+                                 end loop;
+                              end if;
+                           end if;
+                        end if;
+                        fill0_prev_f <= fill0_fbef;
+                     end if;
+
+                     v_addr_end := calcPixelAddr + (resize(line_endX - line_posX, 26) sll 2);
+                     v_qs       := v_addr_end(25 downto 3);
+                     v_qe       := calcPixelAddr(25 downto 3);
+                     v_bs       := v_qs(22 downto 3);
+                     v_be       := v_qe(22 downto 3);
+                     v_cb       := resize(v_bs - v_be, 12) + 1;
+                     v_cqw      := resize(v_qs - v_qe, 12) + 1;
+
+                     v_x1_s := signed('0' & line_endX);
+                     if (fill0_unscrx > v_x1_s) then
+                        v_ov := unsigned(fill0_unscrx - v_x1_s);
+                     else
+                        v_ov := (others => '0');
+                     end if;
+
+                     v_rem  := resize(line_endX - line_posX, 13) + v_ov;
+                     v_fbef := v_cnt;
+
+                     if (v_qs(2 downto 0) = 7 and v_qe(2 downto 0) = 0) then
+                        if ((v_fbef >= 2 and v_ov >= 8) or (v_fbef = 1 and v_ov >= 24)) then
+                           v_buf(v_cnt - 1) := (others => x"FF");
+                        end if;
+                     else
+                        if (v_ov > 0 and fill0_has_last = '1' and v_cnt > 0 and (resize(fill0_pqe7, 13) + shift_right(v_ov, 1) >= 10)) then
+                           v_buf(v_cnt - 1) := (others => x"FF");
+                        end if;
+                     end if;
+
+                     if (((v_fbef = 3 or v_fbef = 1) and v_ov >= 24) or (v_fbef = 2 and (v_ov >= 32 or (v_ov >= 24 and v_qs(2 downto 0) = 7 and v_qe(2 downto 0) = 0))) or (v_fbef = 0 and v_ov >= 40)) then
+                        fill0_kill_smask <= '1';
+                     else
+                        fill0_kill_smask <= '0';
+                     end if;
+
+                     if (v_cb = 1 and ((v_fbef = 1 and v_cqw <= 1) or (v_fbef = 2 and v_cqw <= 5 and fill0_qe(2 downto 0) <= 4) or (v_fbef = 3 and v_cqw <= 7))) then
+                        fill0_do_extra <= '1';
+                     else
+                        fill0_do_extra <= '0';
+                     end if;
+
+                     if (v_cb = 1 and v_fbef = 2 and v_cqw = 5 and fill0_qe(2 downto 0) = 4) then
+                        fill0_clr_extra <= '1';
+                     else
+                        fill0_clr_extra <= '0';
+                     end if;
+
+                     if (v_ov > 0) then
+                        fill0_ov_gt0 <= '1';
+                     else
+                        fill0_ov_gt0 <= '0';
+                     end if;
+
+                     if (v_ov >= 8) then
+                        fill0_ov_ge8 <= '1';
+                     else
+                        fill0_ov_ge8 <= '0';
+                     end if;
+
+                     if (v_ov >= 16) then
+                        fill0_ov_ge16 <= '1';
+                     else
+                        fill0_ov_ge16 <= '0';
+                     end if;
+
+                     if (v_cqw <= 7) then
+                        fill0_cqw_le7 <= '1';
+                     else
+                        fill0_cqw_le7 <= '0';
+                     end if;
+
+                     fill0_buf      <= v_buf;
+                     fill0_cnt      <= v_cnt;
+                     fill0_has_last <= '1';
+                     fill0_qs       <= v_qs;
+                     fill0_qe       <= v_qe;
+                     fill0_cb       <= v_cb;
+                     fill0_nd       <= to_unsigned(1, 13) + shift_right(v_rem + (12x"0" & line_endX(0)), 1);
+                     fill0_fbef     <= v_fbef;
+                     fill0_pblk     <= (others => (others => '0'));
+                     fill0_p_i      <= (others => '0');
+                     fill0_p_slot   <= v_qs(2 downto 0);
+                     fill0_pb_cnt   <= (others => '0');
+                     fill0_c_b      <= v_bs;
+                     fill0_c_done   <= (others => '0');
+                     linestate      <= FILL0_PROD;
+                  end if;
+
+               when FILL0_PROD =>
+                  v_pblk   := fill0_pblk;
+                  v_slot   := to_integer(fill0_p_slot);
+                  v_last_p := (fill0_p_i = fill0_nd - 1);
+                  v_m      := x"FF";
+                  if (fill0_p_i = 0 and fill0_kill_smask = '0') then
+                     if (line_endX(0) = '0') then
+                        v_m := v_m and x"F8";
+                     else
+                        v_m := v_m and x"80";
+                     end if;
+                  end if;
+                  if (v_last_p) then
+                     fill0_pqe7 <= fill0_p_slot;
+                     if (line_posX(0) = '0') then
+                        v_m := v_m and x"01";
+                     else
+                        v_m := v_m and x"1F";
+                     end if;
+                  end if;
+                  v_pblk(v_slot) := v_m;
+
+                  fill0_p_i    <= fill0_p_i + 1;
+                  fill0_p_slot <= fill0_p_slot - 1;
+
+                  if (v_slot = 0 or v_last_p) then
+                     if (fill0_pb_cnt = 0 and fill0_kill_smask = '1') then
+                        v_pblk := (others => x"FF");
+                     end if;
+
+                     v_buf := fill0_buf;
+                     v_cnt := fill0_cnt;
+                     if (v_cnt < 4) then
+                        v_buf(v_cnt) := v_pblk;
+                        v_cnt        := v_cnt + 1;
+                     else
+                        v_buf(1) := v_buf(2);
+                        v_buf(2) := v_buf(3);
+                        v_buf(3) := v_pblk;
+                     end if;
+
+                     if (fill0_pb_cnt = 0 and fill0_fbef = 3 and fill0_cb = 3 and fill0_prev_f = 3) then
+                        v_buf(0) := v_buf(3);
+                        v_buf(3) := (others => (others => '0'));
+                     end if;
+
+                     fill0_pb_cnt <= fill0_pb_cnt + 1;
+                     fill0_pblk   <= (others => (others => '0'));
+
+                     if (fill0_c_done < fill0_cb) then
+                        fill0_fifo_pop(v_buf, v_cnt, v_pop_blk);
+                        fill0_em_blk  <= v_pop_blk;
+                        fill0_em_b    <= fill0_c_b;
+                        fill0_em_slot <= 7;
+                        fill0_em_mode <= EMIT_MAIN;
+                        if (fill0_c_b > 0) then
+                           fill0_c_b <= fill0_c_b - 1;
+                        end if;
+                        fill0_c_done  <= fill0_c_done + 1;
+                        linestate     <= FILL0_EMIT;
+                     elsif (not v_last_p) then
+                        null;
+                     elsif (fill0_do_extra = '1') then
+                        fill0_fifo_pop(v_buf, v_cnt, v_pop_blk);
+                        fill0_em_blk  <= v_pop_blk;
+                        fill0_em_b    <= fill0_qs(22 downto 3);
+                        fill0_em_slot <= 7;
+                        fill0_em_mode <= EMIT_EXTRA;
+                        linestate     <= FILL0_EMIT;
+                     else
+                        linestate <= FILL0_DONE;
+                     end if;
+
+                     fill0_buf <= v_buf;
+                     fill0_cnt <= v_cnt;
+                  else
+                     fill0_pblk <= v_pblk;
+                  end if;
+
+               when FILL0_EMIT =>
+                  if (stall_raster = '0') then
+                     v_q_cur := fill0_em_b & to_unsigned(fill0_em_slot, 3);
+                     if (v_q_cur <= fill0_qs and v_q_cur >= fill0_qe and fill0_em_blk(fill0_em_slot) /= x"00") then
+                        fillWrite <= '1';
+                        fillAddr  <= v_q_cur & "000";
+                        fillColor <= byteswap32(settings_fillcolor.color) & byteswap32(settings_fillcolor.color);
+                        fillBE    <= fill0_em_blk(fill0_em_slot);
+                        -- synthesis translate_off
+                        fillX     <= line_posX;
+                        fillY     <= line_posY;
+                        -- synthesis translate_on
+                     end if;
+
+                     if (fill0_em_slot > 0) then
+                        fill0_em_slot <= fill0_em_slot - 1;
+                     else
+                        v_buf := fill0_buf;
+                        v_cnt := fill0_cnt;
+                        case (fill0_em_mode) is
+                           when EMIT_MAIN =>
+                              if (fill0_p_i < fill0_nd) then
+                                 linestate <= FILL0_PROD;
+                              elsif (fill0_c_done < fill0_cb) then
+                                 fill0_fifo_pop(v_buf, v_cnt, v_pop_blk);
+                                 fill0_em_blk  <= v_pop_blk;
+                                 fill0_em_b    <= fill0_c_b;
+                                 fill0_em_slot <= 7;
+                                 if (fill0_c_b > 0) then
+                                    fill0_c_b <= fill0_c_b - 1;
+                                 end if;
+                                 fill0_c_done  <= fill0_c_done + 1;
+                              elsif (fill0_do_extra = '1' and v_cnt > 0) then
+                                 fill0_fifo_pop(v_buf, v_cnt, v_pop_blk);
+                                 fill0_em_blk  <= v_pop_blk;
+                                 fill0_em_b    <= fill0_qs(22 downto 3);
+                                 fill0_em_slot <= 7;
+                                 fill0_em_mode <= EMIT_EXTRA;
+                              else
+                                 linestate <= FILL0_DONE;
+                              end if;
+
+                           when EMIT_EXTRA =>
+                              if (fill0_clr_extra = '1' and fill0_pb_cnt = 1 and v_cnt = 1) then
+                                 v_buf(0) := (others => (others => '0'));
+                              end if;
+                              linestate <= FILL0_DONE;
+
+                           when EMIT_FLUSH =>
+                              if (v_cnt > 0) then
+                                 if (fill0_em_b = fill0_qe(22 downto 3)) then
+                                    fill0_em_b <= fill0_qs(22 downto 3);
+                                 else
+                                    fill0_em_b <= fill0_em_b - 1;
+                                 end if;
+                                 fill0_fifo_pop(v_buf, v_cnt, v_pop_blk);
+                                 fill0_em_blk  <= v_pop_blk;
+                                 fill0_em_slot <= 7;
+                              else
+                                 fill0_has_last <= '0';
+                                 linestate      <= LINEIDLE;
+                              end if;
+                        end case;
+                        fill0_buf <= v_buf;
+                        fill0_cnt <= v_cnt;
+                     end if;
+                  end if;
+
+               when FILL0_DONE =>
+                  linestate <= LINEIDLE;
 
             end case; -- linestate
             

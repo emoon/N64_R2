@@ -1921,7 +1921,7 @@ begin
                      export_fillBE    := fillBE sll to_integer(fillAddr(2 downto 0));
                      export_fillX_mod := export_fillX;
                      export_fillIndex := tracecounts_out(1);
-                     while (export_fillBE(1 downto 0) /= "11") loop
+                     while (export_fillBE /= x"00" and export_fillBE(1 downto 0) /= "11") loop
                         export_fillAddr  := export_fillAddr + 2;
                         export_fillColor := x"0000" & export_fillColor(63 downto 16);
                         export_fillBE    := "00" & export_fillBE(7 downto 2);
@@ -1960,7 +1960,7 @@ begin
                      export_fillBE    := fillBE sll to_integer(fillAddr(2 downto 0));
                      export_fillX_mod := export_fillX;
                      export_fillIndex := tracecounts_out(1);
-                     while (export_fillBE(3 downto 0) /= "1111") loop
+                     while (export_fillBE /= x"00" and export_fillBE(3 downto 0) /= "1111") loop
                         export_fillAddr  := export_fillAddr + 4;
                         export_fillColor := x"00000000" & export_fillColor(63 downto 32);
                         export_fillBE    := "0000" & export_fillBE(7 downto 4);
