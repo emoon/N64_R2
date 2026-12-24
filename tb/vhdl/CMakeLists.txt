@@ -108,7 +108,7 @@ add_ghdl_test(cpu_cop0 tb_cpu_cop0 WITH_MEM
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_cop0.vhd
 )
 
-add_ghdl_test(cpu_fpu tb_cpu_fpu WITH_MEM
+set(CPU_RTL_SOURCES
     ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
     ${CMAKE_SOURCE_DIR}/rtl/export.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/dcache_data.vhd
@@ -122,7 +122,17 @@ add_ghdl_test(cpu_fpu tb_cpu_fpu WITH_MEM
     ${CMAKE_SOURCE_DIR}/rtl/cpu_FPU_sqrt.vhd
     ${CMAKE_SOURCE_DIR}/rtl/cpu_FPU.vhd
     ${CMAKE_SOURCE_DIR}/rtl/cpu.vhd
+)
+
+add_ghdl_test(cpu_fpu tb_cpu_fpu WITH_MEM
+    ${CPU_RTL_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_fpu.vhd
+)
+
+add_ghdl_test(cpu_re tb_cpu_re WITH_MEM
+    ${CPU_RTL_SOURCES}
+    ${CMAKE_SOURCE_DIR}/rtl/memorymux.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_re.vhd
 )
 
 add_ghdl_test(vi tb_vi WITH_MEM

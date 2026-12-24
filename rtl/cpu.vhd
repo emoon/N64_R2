@@ -350,6 +350,7 @@ architecture arch of cpu is
    signal instrcache_CmdRefill         : std_logic;
    signal icache_cmd_hit               : std_logic := '0';
    signal fetch_is_cached              : std_logic := '0';
+   signal fetch_is_re                  : std_logic := '0';
    signal fetch_pending                : std_logic := '0';
    signal stage1_fetch_miss            : std_logic;
    signal stage3_mem_phys              : unsigned(31 downto 0);
@@ -375,6 +376,10 @@ architecture arch of cpu is
    signal fetchPrivilegeMode           : unsigned(1 downto 0);
    signal fetchBit64Mode               : std_logic;
    signal fetchERL                     : std_logic;
+   signal fetch1_re                    : std_logic;
+   signal fetch_re                     : std_logic;
+   signal FetchAddr1_re                : unsigned(31 downto 0);
+   signal FetchAddr2_re                : unsigned(31 downto 0);
    signal fetch1_TLBmapped             : std_logic;
    signal fetch1_cached                : std_logic;
    signal fetch1_full32                : std_logic;
@@ -588,6 +593,8 @@ architecture arch of cpu is
    signal calcResult_xor               : unsigned(63 downto 0);
    signal calcResult_nor               : unsigned(63 downto 0);
    signal calcMemAddr                  : unsigned(63 downto 0);
+   signal reDataXor                    : unsigned(2 downto 0);
+   signal calcMemAddrRE                : unsigned(2 downto 0);
    
    signal calcResult_lesserSigned      : std_logic;
    signal calcResult_lesserUnSigned    : std_logic;
@@ -702,6 +709,8 @@ architecture arch of cpu is
    signal COP1_enable                  : std_logic;
    signal COP2_enable                  : std_logic;
    signal fpuRegMode                   : std_logic;
+   signal statusRE                     : std_logic;
+   signal reverseEndian                : std_logic;
    signal privilegeMode                : unsigned(1 downto 0);
    signal eretPrivilegeMode            : unsigned(1 downto 0);
    signal bit64region                  : std_logic;
@@ -875,6 +884,7 @@ begin
          else
             mem1_phys := "000" & std_logic_vector(mem1_address(28 downto 0));
          end if;
+         mem1_phys(2) := mem1_phys(2) xor fetch_is_re;
          
          if (reset_93 = '1') then
          
@@ -1230,8 +1240,8 @@ begin
       writeback_data    => instrcache_wb_data,
       
       read_select       => FetchAddrSelect,
-      read_addr1        => FetchAddr1(31 downto 0),
-      read_addr2        => FetchAddr2(31 downto 0),
+      read_addr1        => FetchAddr1_re,
+      read_addr2        => FetchAddr2_re,
       read_addrCompare1 => FetchAddrTLBMuxed1,
       read_addrCompare2 => FetchAddrTLBMuxed2,
       read_hit          => instrcache_hit,
@@ -1271,6 +1281,12 @@ begin
 
    fetchERL           <= '0'               when (eret_active = '1') else
                          errorLevel;
+
+   fetch1_re          <= statusRE when (fetchPrivilegeMode = "10") else '0';
+   fetch_re           <= reverseEndian when (FetchAddrSelect = '1') else fetch1_re;
+
+   FetchAddr1_re      <= FetchAddr1(31 downto 3) & (FetchAddr1(2) xor fetch1_re) & FetchAddr1(1 downto 0);
+   FetchAddr2_re      <= FetchAddr2(31 downto 3) & (FetchAddr2(2) xor reverseEndian) & FetchAddr2(1 downto 0);
 
    process (FetchAddr1, FetchAddr2, fetchPrivilegeMode, fetchBit64Mode, fetchERL, privilegeMode, bit64region, errorLevel, kseg0Cached)
       variable v_tlbMapped : std_logic;
@@ -1344,11 +1360,11 @@ begin
             TLB_ss_load    <= TLB_instrMapped;
             if (ss_in(16)(3) = '1') then
                mem1_address   <= unsigned(ss_in(5)(31 downto 0)); -- last was branch -> should be patched in the savestate already
-               fill_addrTag   <= unsigned(ss_in(5)(31 downto 0));
+               fill_addrTag   <= unsigned(ss_in(5)(31 downto 3)) & (ss_in(5)(2) xor reverseEndian) & unsigned(ss_in(5)(1 downto 0));
                PC             <= unsigned(ss_in(5)); 
             else
                mem1_address   <= unsigned(ss_in(0)(31 downto 0)); -- x"FFFFFFFFBFC00000";    
-               fill_addrTag   <= unsigned(ss_in(0)(31 downto 0));
+               fill_addrTag   <= unsigned(ss_in(0)(31 downto 3)) & (ss_in(0)(2) xor reverseEndian) & unsigned(ss_in(0)(1 downto 0));
                PC             <= unsigned(ss_in(0)); -- x"FFFFFFFFBFC00000";                    
             end if;
             stall1                 <= '1';
@@ -1357,6 +1373,7 @@ begin
             fetchReady             <= '1';
             useCached_data         <= '0';
             fetch_is_cached        <= '0';
+            fetch_is_re            <= reverseEndian;
             fetch_pending          <= '0';
             icache_cmd_hit         <= '0';
             opcode0                <= (others => '0'); --unsigned(ss_in(14));
@@ -1432,9 +1449,14 @@ begin
                PC                 <= FetchAddr;
                useCached_data     <= fetchCache;
                fetch_is_cached    <= fetchCache;
+               fetch_is_re        <= fetch_re;
                fetchReady         <= '1';
                
-               fill_addrTag <= FetchAddr(31 downto 0);
+               if (FetchAddrSelect = '1') then
+                  fill_addrTag <= FetchAddr2_re;
+               else
+                  fill_addrTag <= FetchAddr1_re;
+               end if;
                if (TLB_instrMapped = '1') then
                   mem1_address <= TLB_instrAddrOutFound;
                   mem1_full32  <= '0';
@@ -2668,12 +2690,43 @@ begin
    EXETLBDataAccess <= decodeMemReadEnable or decodeMemWriteEnable or decodeCacheEnable or decodeMemWriteLL when (EXETLBMapped = '1' and EXEExceptionMem = '0' and exception = '0' and stall = 0 and executeIgnoreNext = '0' and decodeNew = '1') else '0';
 
    ---------------------- load/store ------------------
+
+   reverseEndian <= statusRE when (privilegeMode = "10") else '0';
+
+   process (reverseEndian, decodeMemReadEnable, decodeMemWriteEnable, decodeMemWriteLL, decodeLoadType, decodeMemWriteType)
+   begin
+      reDataXor <= "000";
+      if (reverseEndian = '1') then
+         if (decodeMemReadEnable = '1') then
+            case (decodeLoadType) is
+               when LOADTYPE_SBYTE | LOADTYPE_BYTE |
+                    LOADTYPE_LEFT  | LOADTYPE_RIGHT |
+                    LOADTYPE_LEFT64 | LOADTYPE_RIGHT64 => reDataXor <= "111";
+               when LOADTYPE_SWORD | LOADTYPE_WORD     => reDataXor <= "110";
+               when LOADTYPE_DWORD | LOADTYPE_DWORDU   => reDataXor <= "100";
+               when LOADTYPE_QWORD                     => reDataXor <= "000";
+            end case;
+         elsif (decodeMemWriteEnable = '1' or decodeMemWriteLL = '1') then
+            case (decodeMemWriteType) is
+               when MEMWRITETYPE_BYTE |
+                    MEMWRITETYPE_SWL  | MEMWRITETYPE_SWR |
+                    MEMWRITETYPE_SDL  | MEMWRITETYPE_SDR  => reDataXor <= "111";
+               when MEMWRITETYPE_HALF                     => reDataXor <= "110";
+               when MEMWRITETYPE_WORD |
+                    MEMWRITETYPE_COP1L | MEMWRITETYPE_COP1H => reDataXor <= "100";
+               when MEMWRITETYPE_DWORD | MEMWRITETYPE_COP1D => reDataXor <= "000";
+            end case;
+         end if;
+      end if;
+   end process;
+
+   calcMemAddrRE <= calcMemAddr(2 downto 0) xor reDataXor;
    
    EXECacheAddr(31 downto 3) <= calcMemAddr(31 downto 3);
                                 
-   EXECacheAddr(2 downto 0)  <= "000"                  when (decodeLoadType = LOADTYPE_LEFT64 or decodeLoadType = LOADTYPE_RIGHT64) else 
-                                calcMemAddr(2) & "00"  when (decodeLoadType = LOADTYPE_LEFT or decodeLoadType = LOADTYPE_RIGHT) else 
-                                calcMemAddr(2 downto 0);  
+   EXECacheAddr(2 downto 0)  <= "000"                    when (decodeLoadType = LOADTYPE_LEFT64 or decodeLoadType = LOADTYPE_RIGHT64) else
+                                calcMemAddrRE(2) & "00"  when (decodeLoadType = LOADTYPE_LEFT or decodeLoadType = LOADTYPE_RIGHT) else
+                                calcMemAddrRE(2 downto 0);
    
    
    process (all)
@@ -2687,7 +2740,7 @@ begin
       case (decodeMemWriteType) is
       
          when MEMWRITETYPE_BYTE =>
-            case (to_integer(calcMemAddr(1 downto 0))) is 
+            case (to_integer(calcMemAddrRE(1 downto 0))) is
                when 0 => EXEMemWriteMask(3 downto 0) <= "0001"; EXEMemWriteData <= x"00000000" & x"000000" & rotatedData(31 downto 24); 
                when 1 => EXEMemWriteMask(3 downto 0) <= "0010"; EXEMemWriteData <= x"00000000" & x"0000" &   rotatedData(31 downto 16);   
                when 2 => EXEMemWriteMask(3 downto 0) <= "0100"; EXEMemWriteData <= x"00000000" & x"00" &     rotatedData(31 downto 8);   
@@ -2696,7 +2749,7 @@ begin
             end case;
 
          when MEMWRITETYPE_HALF =>
-            if (calcMemAddr(1) = '1') then
+            if (calcMemAddrRE(1) = '1') then
                EXEMemWriteMask(3 downto 0) <= "1100";
             else
                EXEMemWriteData <= x"00000000" & x"0000" & rotatedData(31 downto 16);
@@ -2707,7 +2760,7 @@ begin
             EXEMemWriteMask(3 downto 0) <= "1111";
                
          when MEMWRITETYPE_SWL =>
-            case (to_integer(calcMemAddr(1 downto 0))) is 
+            case (to_integer(calcMemAddrRE(1 downto 0))) is
                when 0 => EXEMemWriteMask(3 downto 0) <= "1111"; EXEMemWriteData <= x"00000000" & rotatedData(31 downto 0);
                when 1 => EXEMemWriteMask(3 downto 0) <= "1110"; EXEMemWriteData <= x"00000000" & rotatedData(23 downto 0) & x"00";
                when 2 => EXEMemWriteMask(3 downto 0) <= "1100"; EXEMemWriteData <= x"00000000" & rotatedData(15 downto 0) & x"0000";
@@ -2716,7 +2769,7 @@ begin
             end case;  
             
          when MEMWRITETYPE_SWR =>
-            case (to_integer(calcMemAddr(1 downto 0))) is 
+            case (to_integer(calcMemAddrRE(1 downto 0))) is
                when 0 => EXEMemWriteMask(3 downto 0) <= "0001"; EXEMemWriteData <= x"00000000" & x"000000" & rotatedData(31 downto 24);
                when 1 => EXEMemWriteMask(3 downto 0) <= "0011"; EXEMemWriteData <= x"00000000" & x"0000" &   rotatedData(31 downto 16);
                when 2 => EXEMemWriteMask(3 downto 0) <= "0111"; EXEMemWriteData <= x"00000000" & x"00" &     rotatedData(31 downto  8);
@@ -2728,7 +2781,7 @@ begin
             EXEMemWriteMask <= "11111111";  
                
          when MEMWRITETYPE_SDL =>
-            case (to_integer(calcMemAddr(2 downto 0))) is 
+            case (to_integer(calcMemAddrRE(2 downto 0))) is
                when 0 => EXEMemWriteMask <= "11111111"; EXEMemWriteData <= rotatedData(63 downto 0);
                when 1 => EXEMemWriteMask <= "11101111"; EXEMemWriteData <= rotatedData(55 downto 0) & rotatedData(63 downto 56);
                when 2 => EXEMemWriteMask <= "11001111"; EXEMemWriteData <= rotatedData(47 downto 0) & rotatedData(63 downto 48);
@@ -2741,7 +2794,7 @@ begin
             end case;
             
          when MEMWRITETYPE_SDR =>
-            case (to_integer(calcMemAddr(2 downto 0))) is 
+            case (to_integer(calcMemAddrRE(2 downto 0))) is
                when 0 => EXEMemWriteMask <= "00010000"; EXEMemWriteData <= rotatedData(55 downto 0) & rotatedData(63 downto 56);
                when 1 => EXEMemWriteMask <= "00110000"; EXEMemWriteData <= rotatedData(47 downto 0) & rotatedData(63 downto 48);
                when 2 => EXEMemWriteMask <= "01110000"; EXEMemWriteData <= rotatedData(39 downto 0) & rotatedData(63 downto 40);
@@ -2891,7 +2944,7 @@ begin
             -- TLB unstall            
             if (TLB_dataUnStall = '1') then
                TLB_data_pending      <= '0';
-               executeMemAddress     <= TLB_dataAddrOutLookup;
+               executeMemAddress(31 downto 3) <= TLB_dataAddrOutLookup(31 downto 3);
                executeNew            <= '1';
                if (exception = '0') then
                   if (executeSetLL = '1') then
@@ -2932,7 +2985,7 @@ begin
 
                executeLLfromTLB        <= EXETLBDataAccess;
                executeICacheIndex      <= calcMemAddr(13 downto 5);
-               executeMemAddress       <= stage3_mem_phys;
+               executeMemAddress       <= stage3_mem_phys(31 downto 3) & calcMemAddrRE;
                
                -- VR4300i MTC0 transfers the full 64-bit GPR without 32-bit sign-extension
                executeCOP0WriteValue   <= value2;
@@ -3720,6 +3773,7 @@ begin
       COP1_enable             => COP1_enable,
       COP2_enable             => COP2_enable,
       fpuRegMode              => fpuRegMode,
+      statusRE                => statusRE,
       privilegeMode           => privilegeMode,
       eretPrivilegeMode       => eretPrivilegeMode,
       bit64region             => bit64region,

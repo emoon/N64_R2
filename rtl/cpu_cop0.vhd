@@ -56,6 +56,7 @@ entity cpu_cop0 is
       COP1_enable             : out std_logic;
       COP2_enable             : out std_logic;
       fpuRegMode              : out std_logic;
+      statusRE                : out std_logic;
       privilegeMode           : out unsigned(1 downto 0) := (others => '0');
       eretPrivilegeMode       : out unsigned(1 downto 0) := (others => '0');
       bit64region             : out std_logic;
@@ -367,6 +368,7 @@ begin
    COP1_enable       <= COP0_12_SR_enable_cop1;
    COP2_enable       <= COP0_12_SR_enable_cop2;
    fpuRegMode        <= COP0_12_SR_floatingPointMode;
+   statusRE          <= COP0_12_SR_reverseEndian;
    privilegeMode     <= effectiveMode;
    eretPrivilegeMode <= "00" when (COP0_12_SR_errorLevel = '1' and COP0_12_SR_exceptionLevel = '1') else baseMode;
    bit64region       <= bit64mode;

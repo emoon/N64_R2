@@ -55,6 +55,7 @@ architecture sim of tb_cpu_cop0 is
    signal exceptionStage1         : std_logic;
 
    signal COP0_enable             : std_logic;
+   signal statusRE                : std_logic;
    signal privilegeMode           : unsigned(1 downto 0);
    signal eretPrivilegeMode       : unsigned(1 downto 0);
    signal bit64region             : std_logic;
@@ -139,6 +140,7 @@ begin
          COP1_enable             => open,
          COP2_enable             => open,
          fpuRegMode              => open,
+         statusRE                => statusRE,
          privilegeMode           => privilegeMode,
          eretPrivilegeMode       => eretPrivilegeMode,
          bit64region             => bit64region,
@@ -829,6 +831,16 @@ begin
             check_u("G4b Config read-only EC bits [30:28]", rval(30 downto 28), "111");
          end loop;
       end loop;
+
+      -- Group 5 (#53): Status.RE output tracks Status bit 25 across reset & writes
+      reset_dut;
+      check_bit("G5 statusRE reset default=0", statusRE, '0');
+      cop0_write(REG_STATUS, x"00000000_02000010"); -- RE=1, KSU=user
+      settle;
+      check_bit("G5 statusRE=1 after MTC0", statusRE, '1');
+      cop0_write(REG_STATUS, x"00000000_00000010"); -- RE=0, KSU=user
+      settle;
+      check_bit("G5 statusRE=0 after MTC0", statusRE, '0');
 
       report "tb_cpu_cop0: ALL TESTS PASSED" severity note;
       wait;
