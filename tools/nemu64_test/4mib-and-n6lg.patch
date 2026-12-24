@@ -1,0 +1,73 @@
+diff --git a/src/graphics/vi.rs b/src/graphics/vi.rs
+index 858710b..74934f8 100644
+--- a/src/graphics/vi.rs
++++ b/src/graphics/vi.rs
+@@ -14,7 +14,7 @@ pub const TV_TYPE_MPAL: u8 = 2;
+ const WIDTH: u32 = 320;
+ const HEIGHT: u32 = 240;
+ 
+-const FRAMEBUFFER_ALIGNMENT: usize = 1 * 1024 * 1024;
++const FRAMEBUFFER_ALIGNMENT: usize = 64 * 1024;
+ 
+ #[bitenum(u2)]
+ enum StatusFramebufferType {
+diff --git a/src/memory_map.rs b/src/memory_map.rs
+index 0920594..e40f4d7 100644
+--- a/src/memory_map.rs
++++ b/src/memory_map.rs
+@@ -13,7 +13,7 @@ impl MemoryMap {
+         from as i32 as usize
+     }
+ 
+-    pub const HEAP_END: usize = 7 * 1024 * 1024;
++    pub const HEAP_END: usize = 3 * 1024 * 1024;
+     pub const HEAP_END_VIRTUAL_UNCACHED: usize =
+         Self::addr32_to_usize(0xA000_0000) | MemoryMap::HEAP_END;
+ 
+diff --git a/src/text_out.rs b/src/text_out.rs
+index 079d5b1..b2d83ec 100644
+--- a/src/text_out.rs
++++ b/src/text_out.rs
+@@ -1,4 +1,4 @@
+-use core::sync::atomic::{AtomicU8, Ordering};
++use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+ 
+ const UNK: u8 = 0;
+ const NONE: u8 = 1;
+@@ -26,7 +26,36 @@ fn backend() -> u8 {
+     b
+ }
+ 
++// Placed at 0x0034_0000..0x003C_0000 (512 KiB) so it sits strictly within 4 MiB RDRAM,
++// leaves 256 KiB above HEAP_END (0x0030_0000) for TLB scratch pages, and leaves 256 KiB
++// below 4 MiB (0x0040_0000) for the stack.
++// On Replay 2, read back with: /root/rdram_log_dump 0x00340000
++const RDRAM_LOG_BASE: usize = 0xFFFF_FFFF_A034_0000;
++const RDRAM_LOG_MAGIC: u32 = 0x4E36_4C47; // "N6LG"
++const RDRAM_LOG_CAP: usize = 512 * 1024 - 8;
++static RDRAM_LOG_POS: AtomicUsize = AtomicUsize::new(0);
++
++fn rdram_log_out(s: &str) {
++    let bytes = s.as_bytes();
++    let pos = RDRAM_LOG_POS.fetch_add(bytes.len(), Ordering::Relaxed);
++    if pos >= RDRAM_LOG_CAP {
++        return;
++    }
++    let max_n = (RDRAM_LOG_CAP - pos).min(bytes.len());
++    unsafe {
++        let dst = (RDRAM_LOG_BASE + 8) as *mut u8;
++        for i in 0..max_n {
++            dst.add(pos + i).write_volatile(bytes[i]);
++        }
++        ((RDRAM_LOG_BASE + 4) as *mut u32).write_volatile((pos + max_n) as u32);
++        if pos == 0 {
++            (RDRAM_LOG_BASE as *mut u32).write_volatile(RDRAM_LOG_MAGIC);
++        }
++    }
++}
++
+ pub fn text_out(s: &str) {
++    rdram_log_out(s);
+     match backend() {
+         EMUX => {
+             let _ = crate::emux::text_out(s);

@@ -1,7 +1,7 @@
 # `nemu64-test` Hardware Baseline — Real PAL N64 vs `N64_R2`
 
 **Date:** 2026-12-23  
-**Test Suite:** `thelemmy/nemu64-test` (patched in `src/text_out.rs` with an `"N6LG"` RDRAM log mirror at `0xA078_0000` for Replay 2 readback without a flashcart)  
+**Test Suite:** `thelemmy/nemu64-test` (baseline below used an early `"N6LG"` RDRAM log mirror at `0xA078_0000`; for the reproducible 4 MiB Jumper Pak + `"N6LG"` (`0x0034_0000`) patch and build guide that runs the full base suite including TLB tests on 4 MiB hardware, see [tools/nemu64_test/README.md](../../tools/nemu64_test/README.md))  
 **Hardware Oracle:** Real PAL N64 (4 MiB Jumper Pak) + SummerCart64 `v2.20.2`  
 **FPGA Target:** Replay 2 (`N64_R2` PR persona `0x4e363401`, 8 MiB RDRAM)
 
