@@ -26,6 +26,32 @@ set(GHDL_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/run_ghdl.sh")
 set(GHDL_MEM_ARGS
     --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/ram_sdp.vhd"
     --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/RamMLAB.vhd"
+    --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/Shiftreg.vhd"
+    --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/SyncFifoFallThrough.vhd"
+)
+
+set(RDP_RTL_SOURCES
+    ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_package.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_command.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_raster_perspcorr.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_raster.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_TexCoordClamp.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_TexTile.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_TexSingle.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_TexFetch.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_FBread.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_DitherFetch.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_CombineColor.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_CombineAlpha.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_BlendColor.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_Zbuffer.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_DitherCalc.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_RGBACorrection.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_PerspCorr.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_LOD.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP_pipeline.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/RDP.vhd
 )
 
 # Register a VHDL-2008 testbench executed via GHDL.
@@ -108,4 +134,10 @@ add_ghdl_test(cpu_datacache tb_cpu_datacache WITH_MEM
     ${CMAKE_CURRENT_SOURCE_DIR}/dcache_data.vhd
     ${CMAKE_SOURCE_DIR}/rtl/cpu_datacache.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_datacache.vhd
+)
+
+add_ghdl_test(rdp_dpc tb_rdp_dpc WITH_MEM
+    ${RDP_RTL_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/rdp_tb_pkg.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdp_dpc.vhd
 )
