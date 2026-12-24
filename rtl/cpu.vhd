@@ -348,9 +348,17 @@ architecture arch of cpu is
    signal instrcache_CmdDone           : std_logic;
    signal instrcache_CmdReload         : std_logic;
    signal instrcache_CmdRefill         : std_logic;
-   signal instrcache_cmdActive         : std_logic := '0';
    signal icache_cmd_hit               : std_logic := '0';
-   signal icache_cmd_uncached          : std_logic := '0';
+   signal fetch_is_cached              : std_logic := '0';
+   signal fetch_pending                : std_logic := '0';
+   signal stage1_fetch_miss            : std_logic;
+   signal stage3_data_cached           : std_logic;
+   signal stage3_cached_store          : std_logic;
+   signal stage3_mem_priority          : std_logic;
+   signal stage4_done                  : std_logic;
+   signal stage4_busy                  : std_logic;
+   signal fetch_wait                   : std_logic;
+   signal TLB_data_pending             : std_logic := '0';
    signal cache_commandEnableI         : std_logic;
    signal cache_commandEnableD         : std_logic;
    
@@ -1195,7 +1203,7 @@ begin
 --############################### stage 1
 --##############################################################
    
-   cache_commandEnableI <= executeICacheEnable when (stall = 0 and executeNew = '1' and ce_93 = '1') else '0';
+   cache_commandEnableI <= executeICacheEnable when (stall4Masked = 0 and executeNew = '1' and ce_93 = '1') else '0';
    
    icpu_instrcache : entity work.cpu_instrcache
    port map
@@ -1305,6 +1313,20 @@ begin
    fetchAdEL_exc  <= fetchAdEL_raw when (stall = 0) else '0';
 
    TLB_instrReq <= '1' when (TLB_instrMapped = '1' and fetchAdEL_raw = '0' and (stall = 0 or TLB_ss_load = '1')) else '0';
+
+   stage1_fetch_miss <= '1' when (fetchAdEL_raw = '0' and (TLB_instrStall = '1' or fetchCache = '0' or instrcache_hit = '0')) else '0';
+
+   stage4_done <= '1' when (datacache_CmdDone = '1' or instrcache_CmdDone = '1' or TLBDone = '1' or
+                            (writeback_fifoStall = '1' and writefifo_cnt = 4 and writefifo_wr = '0') or
+                            datacache_writedone = '1' or
+                            (writeback_UseCache = '0' and mem_finished_read = '1') or
+                            datacache_readdone = '1') else '0';
+
+   stage4_busy <= '1' when ((stall4 = '1' and stage4_done = '0') or
+                            (stall4Masked = 0 and executeNew = '1' and
+                             (stallNew4 = '1' or datacache_CmdStall = '1' or instrcache_CmdStall = '1' or execute_TLBP = '1'))) else '0';
+
+   fetch_wait  <= '1' when (stage4_busy = '1' or TLB_data_pending = '1' or ((stall4 = '1' or stall1 = '1') and executeStallFromMEM = '1')) else '0';
    
    process (clk93)
    begin
@@ -1327,15 +1349,15 @@ begin
                fill_addrTag   <= unsigned(ss_in(0)(31 downto 0));
                PC             <= unsigned(ss_in(0)); -- x"FFFFFFFFBFC00000";                    
             end if;
-            stall1               <= '1';
-            fetchAdEL_stall      <= '0';
-            mem1_full32          <= '0';
-            fetchReady           <= '1';
-            useCached_data       <= '0';
-            instrcache_cmdActive <= '0';
-            icache_cmd_hit       <= '0';
-            icache_cmd_uncached  <= '0';
-            opcode0              <= (others => '0'); --unsigned(ss_in(14));
+            stall1                 <= '1';
+            fetchAdEL_stall        <= '0';
+            mem1_full32            <= '0';
+            fetchReady             <= '1';
+            useCached_data         <= '0';
+            fetch_is_cached        <= '0';
+            fetch_pending          <= '0';
+            icache_cmd_hit         <= '0';
+            opcode0                <= (others => '0'); --unsigned(ss_in(14));
          
          elsif (ce_93 = '1') then
 
@@ -1343,14 +1365,28 @@ begin
                fetchReady <= '0';
             end if;
 
-            if (instrcache_CmdStall = '1') then
-               instrcache_cmdActive <= '1';
-            end if;
-            
             cacheHitLast <= instrcache_hit;
-            if (useCached_data = '1' and cacheHitLast = '1' and stall(4 downto 1) > 0 and stall1 = '0') then
+            if (useCached_data = '1' and cacheHitLast = '1' and stall(4 downto 1) > 0 and stall1 = '0' and fetch_pending = '0') then
                useCached_data <= '0';
                opcode0        <= unsigned(instrcache_data);
+            end if;
+
+            if (instrcache_CmdStall = '1' and stall1 = '0' and fetchReady = '1' and fetch_is_cached = '1' and fetch_pending = '0') then
+               icache_cmd_hit <= '1';
+            end if;
+
+            if (exception = '1') then
+               fetch_pending  <= '0';
+               icache_cmd_hit <= '0';
+            elsif (fetch_wait = '0' and fetch_pending = '1') then
+               fetch_pending  <= '0';
+               useCached_data <= fetch_is_cached;
+               stall1         <= '1';
+               if (fetch_is_cached = '1') then
+                  instrcache_fill <= '1';
+               else
+                  mem1_request    <= '1';
+               end if;
             end if;
          
             if (stall1 = '1') then
@@ -1368,17 +1404,20 @@ begin
                end if;
                
                if (TLB_instrUnStall = '1') then
-                  if (exceptionStage1 = '1') then
-                     stall1         <= '0';
-                     opcode0        <= (others => '0');
-                     useCached_data <= '0';
+                  if (exceptionStage1 = '1' or exception = '1') then
+                     stall1          <= '0';
+                     opcode0         <= (others => '0');
+                     useCached_data  <= '0';
+                     fetch_is_cached <= '0';
                   else
                      mem1_address    <= TLB_instrAddrOutLookup;
                      useCached_data  <= TLB_instrUseCache;
-                     if (TLB_instrUseCache = '1') then
+                     fetch_is_cached <= TLB_instrUseCache;
+                     if (fetch_wait = '1') then
+                        fetch_pending <= '1';
+                        stall1        <= '0';
+                     elsif (TLB_instrUseCache = '1') then
                         instrcache_fill <= '1';
-                     elsif (instrcache_cmdActive = '1' and instrcache_CmdDone = '0') then
-                        icache_cmd_uncached <= '1';
                      else
                         mem1_request    <= '1';
                      end if;
@@ -1390,6 +1429,7 @@ begin
                PCold0             <= FetchAddr;
                PC                 <= FetchAddr;
                useCached_data     <= fetchCache;
+               fetch_is_cached    <= fetchCache;
                fetchReady         <= '1';
                
                fill_addrTag <= FetchAddr(31 downto 0);
@@ -1409,31 +1449,33 @@ begin
                   fetchAdEL_stall <= '1';
                   opcode0         <= (others => '0');
                   useCached_data  <= '0';
+                  fetch_is_cached <= '0';
                elsif (TLB_instrStall = '1') then
                   stall1          <= '1'; 
+                  fetch_is_cached <= '0';
                elsif (fetchCache = '1') then
                   if (instrcache_hit = '0') then
-                     instrcache_fill    <= '1';
-                     stall1             <= '1';
-                  elsif (instrcache_CmdStall = '1') then
-                     icache_cmd_hit     <= '1';
+                     if (stage3_mem_priority = '1' or fetch_wait = '1') then
+                        fetch_pending <= '1';
+                     else
+                        instrcache_fill <= '1';
+                        stall1          <= '1';
+                     end if;
                   end if;
                else
-                  if (instrcache_CmdStall = '1' or (instrcache_cmdActive = '1' and instrcache_CmdDone = '0')) then
-                     icache_cmd_uncached <= '1';
+                  if (stage3_mem_priority = '1' or fetch_wait = '1') then
+                     fetch_pending <= '1';
                   else
-                     mem1_request    <= '1';
+                     mem1_request <= '1';
+                     stall1       <= '1';
                   end if;
-                  stall1          <= '1';     
                end  if;  
                
             end if;
 
             if (instrcache_CmdDone = '1') then
-               instrcache_cmdActive <= '0';
-               icache_cmd_hit       <= '0';
-               icache_cmd_uncached  <= '0';
-               if (icache_cmd_hit = '1') then
+               icache_cmd_hit <= '0';
+               if (icache_cmd_hit = '1' and exception = '0') then
                   if (instrcache_CmdReload = '1') then
                      opcode0 <= unsigned(instrcache_data);
                   elsif (instrcache_CmdRefill = '1') then
@@ -1441,8 +1483,6 @@ begin
                      useCached_data  <= '1';
                      stall1          <= '1';
                   end if;
-               elsif (icache_cmd_uncached = '1') then
-                  mem1_request <= '1';
                end if;
             end if;
               
@@ -2728,6 +2768,18 @@ begin
    end process;
    
    
+   stage3_data_cached <= '1' when (DATACACHEON_intern = '1' and
+                                   ((EXETLBDataAccess = '1' and DATACACHETLBON_intern = '1' and (TLB_dataUseCacheFound = '1' or TLB_dataStall = '1')) or
+                                    (EXETLBDataAccess = '0' and region_cached = '1'))) else '0';
+
+   stage3_cached_store <= '1' when (stage3_data_cached = '1' and
+                                    (decodeMemWriteEnable = '1' or (decodeMemWriteLL = '1' and llBit = '1'))) else '0';
+
+   stage3_mem_priority <= '1' when (stall = 0 and exception = '0' and decodeNew = '1' and executeIgnoreNext = '0' and
+                                    EXEExceptionMem = '0' and exceptionNew3 = '0' and
+                                    (decodeCacheEnable = '1' or stage3_cached_store = '1' or
+                                     (stage3_data_cached = '1' and decodeMemReadEnable = '1'))) else '0';
+
    process (clk93)
    begin
       if (rising_edge(clk93)) then
@@ -2740,6 +2792,7 @@ begin
             executeNew                    <= '0';
             executeIgnoreNext             <= '0';
             executeStallFromMEM           <= '0';
+            TLB_data_pending              <= '0';
 
             resultWriteEnable             <= '0';
             executeBranchdelaySlot        <= '0';
@@ -2826,17 +2879,14 @@ begin
             
             -- TLB unstall            
             if (TLB_dataUnStall = '1') then
+               TLB_data_pending      <= '0';
                executeMemAddress     <= TLB_dataAddrOutLookup;
                executeNew            <= '1';
                if (exception = '0') then
                   if (executeSetLL = '1') then
                      llBit <= '1';
                   end if;
-                  if (executeMemReadEnable = '1') then
-                     executeStallFromMEM <= '1';
-                  else
-                     stall3              <= '0';
-                  end if;
+                  executeStallFromMEM <= '1';
                else
                   stall3                <= '0';
                   resultWriteEnable     <= '0';
@@ -2886,6 +2936,7 @@ begin
             
                if (exception = '1') then                          
                   stall3                        <= '0';
+                  TLB_data_pending              <= '0';
                   executeNew                    <= '0';
                   executeIgnoreNext             <= '0';
                      
@@ -3078,7 +3129,9 @@ begin
                      if (decodehiUpdate = '1') then hi <= value1; end if;
                      if (decodeloUpdate = '1') then lo <= value1; end if;
                      
-                     if ((EXEExceptionMem = '0' and decodeMemReadEnable = '1') or decodeCOP0ReadEnable = '1' or decodeCOP2ReadEnable = '1') then
+                     if ((EXEExceptionMem = '0' and (decodeMemReadEnable = '1' or decodeCacheEnable = '1' or
+                          (stage1_fetch_miss = '1' and stage3_cached_store = '1'))) or
+                         decodeCOP0ReadEnable = '1' or decodeCOP2ReadEnable = '1') then
                         stall3              <= '1';
                         executeStallFromMEM <= '1';
                      end if;
@@ -3097,6 +3150,7 @@ begin
                      if (TLB_dataStall = '1') then
                         stall3              <= '1';
                         executeStallFromMEM <= '0';
+                        TLB_data_pending    <= '1';
                      end if; 
                      
                   end if;
@@ -3116,7 +3170,7 @@ begin
 --############################### stage 4
 --##############################################################
 
-   cache_commandEnableD <= executeDCacheEnable when (stall = 0 and executeNew = '1' and ce_93 = '1') else '0';
+   cache_commandEnableD <= executeDCacheEnable when (stall4Masked = 0 and executeNew = '1' and ce_93 = '1') else '0';
 
    icpu_datacache : entity work.cpu_datacache
    port map
@@ -3299,7 +3353,8 @@ begin
 
             if (stall4Masked = 0) then
             
-               writebackNew   <= '0';
+               writebackNew          <= '0';
+               writebackStallFromMEM <= '0';
                
                writebackForwardValue1 <= '0';
                writebackForwardValue2 <= '0';
@@ -3328,7 +3383,7 @@ begin
                   writeback_fifoStall          <= '0';
                   
                   -- check if last command must be forwarded
-                  if (resultWriteEnable = '1') then
+                  if (resultWriteEnable = '1' and stall = 0) then
                      if (decSource1 > 0 and resultTarget = decSource1) then writebackForwardValue1 <= '1'; end if;
                      if (decSource2 > 0 and resultTarget = decSource2) then writebackForwardValue2 <= '1'; end if;
                   end if;
