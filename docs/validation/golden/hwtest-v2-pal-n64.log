@@ -1,0 +1,88 @@
+MI_REPEAT_SW_OFF0_L16: rep_pre=1 rep_post=0 mod=16 first=0 last=15 crc=0x45fa4511
+MI_REPEAT_SW_OFF4_L16: rep_pre=1 rep_post=0 mod=12 first=4 last=15 crc=0xf85841d3
+MI_REPEAT_SW_OFF4_L8: rep_pre=1 rep_post=0 mod=4 first=4 last=7 crc=0xca5f3cd6
+MI_REPEAT_SH_OFF2_L12: rep_pre=1 rep_post=0 mod=10 first=2 last=11 crc=0x9b5f4b61
+MI_REPEAT_SB_OFF1_L10: rep_pre=1 rep_post=0 mod=9 first=1 last=9 crc=0x46b8807d
+--- RDRAM_REGS ---
+RDRAM_REGS_RAMSIZE: mem=4194304 t0=0xb4190010 t400=0xb4190010 t800=0xb4190010 t1000=0x00000000 t2000=0x00000000 t4000=0x00000000 t6000=0x00000000
+RDRAM_REGS_MODE_RO: m0=0x060080c0 m2000=0x00000000 m4000=0x00000000
+RDRAM_REGS_BCAST: orig0=0x10080300 r0=0x00000000 r400=0x00000000 r2000=0x00000000 r4000=0x00000000
+--- AI ---
+AI_LEN0_NO_IRQ: irq=1 status=0x031802a4 len_rb=0
+AI_DACRATE_64B: d100=(irq=1,it=72,dt=3000018) d200=(irq=0,it=0,dt=3000026) d400=(irq=1,it=11168,dt=26671)
+AI_BITRATE_64B: br0=(irq=1,dt=98) brF=(irq=1,dt=3000010)
+AI_8KB_CROSS: irq=0 it=0 dt=3000013 st_immed=0xc3f001f3
+--- PI ---
+PI_DIRECT_READ: w0=0x80371240 w1=0x00000000 h0=0x8037 h1=0x0000 h2=0x0000 h3=0x8002
+PI_DMA_UNALIGNED_128B: crc=0xad53b2ab b0..8=a5a58037_12400000 b126..134=a5a5a430_a5a5a5a5
+PI_DMA_PAGE_TIMING: orig=(0x40,0x12,0x7,0x3) pgs7_aln=17536 pgs2_aln=24901 pgs7_coff=17621 pgs7_doff=17562
+PI_STATUS_RESET_ABORT: dt=89 words_written=0/16384
+PI_DMA_RDRAM_TO_CART_PACING: fast_ok=1 fast_dt=3318 slow_ok=1 slow_dt=19936 end_dram=0x002d0200 end_cart=0x08000200 restore_ok=1
+PI_DMA_OPEN_BUS: ok=1 direct_w0=0x00000000 w0=0x00000000 w1=0x00000000 w2=0x00000000 w3=0x00000000 crc=0x758d6336 matched_stale=0
+PI_FLASHRAM_CMD_3C: present=0 e1_hi=0x00000000 e1_lo=0x00040004
+--- SI_PIF ---
+SI_DRAM_ADDR_ALIGN: wr_52=0x00123450 wr_56=0x00123454
+PIF_JOYBUS_WR_VS_RD: wr_ok=1 rd_ok=1 direct_after_wr=(0x010300aa,0xaaaafe00,ctrl=0x00000000) after_rd=(0x018300aa,0xaaaafe00,ctrl=0x00000000)
+SI_DMA_4B: wr4_ok=1 rd4_ok=1 pif_rb=0x00000000 dram_rb=0xdeadbeef
+SI_DMA_4B_EXT: wr4_ok=1 wr4_irq=1 wr4_pif=0x00000000 wr4_adj=0x1fc007e0 rd4_ok=1 rd4_irq=0 rd4_dram=0xdeadbeef rd4_adj=0xa5a55a5a
+PIF_EEPROM_INFO: ok=1 rx_hdr=0x83 id=0x0000 st=0x00
+PIF_EEPROM_WRAP: mutated=0 orig0_ok=1 orig0_hdr=0x88 orig64_ok=1 orig64_hdr=0x88
+--- CPU_FPU_CACHE ---
+Got unhandled exception. Attempting to continue
+COP0_EXL1_NESTED_SYSCALL: cnt=1 vec=0x80000180 exc=Ok(Sys) epc=0xffffffff80123450 epc_preserved=1 bd=0 st=0x34000002
+Got unhandled exception. Attempting to continue
+COP0_EXL1_TLB_REFILL: cnt=1 vec=0x80000180 exc=Ok(TLBL) epc=0xffffffff80123460 epc_preserved=1 badv=0x0000000000001000
+COP0_ADEL_SIDE_EFFECTS: badv=0x802e4002 ehi_same=0 ctx_same=0 xctx_same=0 (ehi=0xc00000ff802e4055 vs 0x1234a055, ctx=0xffffffff80c01720 vs 0xffffffff80800000)
+FPU_UNALIGNED: lwc1_ok=1 swc1_ok=1 ldc1_ok=1 sdc1_ok=1
+FPU_SIGNED_ZERO: RN=(0x80000000,0x80000000,0x00000000) RM=(0x80000000,0x80000000,0x80000000)
+FPU_FR0_ODD_CLOBBER: f0=0x40400000 f1=0x00000000 preserved=0
+FPU_CEIL_L_D: v_2p53m1=(fpe=0,fcsr=0x01000800) v_2p53=(fpe=1,fcsr=0x01020800) v_2p53m2=(fpe=0,fcsr=0x01000800)
+Got unhandled exception. Attempting to continue
+CACHE_DCACHE_INDEX_NO_TLB: ok=0 cnt=1 exc=Ok(TLBL) badv=0x00000000
+CACHE_ICACHE_HIT_INV_TAG: r1=1 after_alias_inv=1 after_real_inv=2
+COP0_CONFIG_K0: orig=0x3 rb_k3=3 rb_k2=16779264 rb_k5=5 dt_k3=799 dt_k2=1 sum=0x34567800
+TLB_SUPERPAGE_PFN_OR: el0_pfn_rb=0x281 v0=0x50000000 v1=0x50000001 v2=0x50000002 v3=0x50000003 ctrl_odd=0x50000000 exc=(NONE,NONE,NONE,NONE,NONE) no_carry=1
+ERET_BIT64_TIMING: op64_k0u1=(Sys,0x5a) op64_k1u0=(RI,0x0) fetch64_k0u1=(Sys,0x64) fetch64_k1u0=(TLBL,0x0) load64_k0u1=(Sys,0x13572468) load64_k1u0=(TLBL,0x0)
+PC_PLUS4_512M: seq_val=111 seq_exc=NONE crossed=1 link_ra=0x0000000020000000 link_exc=NONE
+COP0_WATCH_LO_HI: lo_mask=0xfffffffb hi_mask=0x0000000f r_on_w=NONE w_on_w=Watch w_on_r=NONE r0_on_r=Watch r4_on_r=Watch hi_probe=Watch exl1_postpone=(Watch,1)
+CPU_SYNC_WRITEFIFO: exc=NONE rb_ok=1 dt_nop=64 dt_sync=64 dt_rd=2181
+--- RSP_RDP_AUDIT ---
+RSP_LTV_ADDR3: crc=0x3ed2e14b v0=(0x10040203,0x04050607,0x08090a0b,0x0c0d0e0f)
+RSP_VRCP_ELT_LT8: vrcp=(0xffc0fff0,0xfff8fffc,0xfffeffff,0x2492ffc0) vrsq=(0xfc00fe00,0x1200ff00,0x0900ff80,0x8480fc00)
+RSP_SINGLE_STEP: pc_after_1step=0x0004 st=0x0023 sstep_bit=1
+RSP_BENCH: dual_issue_ticks=2383 vu_raw_ticks=6212
+RDP_DPC_COUNTERS: ok=1 dt=6240 clk=8749 buf=8165 pipe=8658 tmem=0
+RDP_FORCE_BLEND_A255: ok=1 px=0xff0000e0
+RDP_COMBINE_NEG_K4K5: ok=1 px_k4neg=0x303030e0 px_k5neg=0x606060e0
+RDP_COPY_MODE_8B: ok=1 r0=(0x10121212,0x14161616) r1_0=0x181a1a1a
+RDP_BENCH_256_8X8_1C: ok=1 ticks=40745
+--- RSP_RDP_V2 ---
+RSP_DMA_FULL_PENDING: ok=1 active1=1 full2=1 busy2=1 full3=1 dmem0=0x22222222 dmem100=0x11111111 dmem200=0x11111111
+RSP_IOFULL: ok=1 idle=0 cpu_mmio=0 rsp_mtc0=0 cpu_conc=0
+RSP_STV_UNALIGNED: ok=1 crcs=(0x50dda7e0,0x4c66b11d,0x8d9cfb8d,0x73389eab,0x1017a913,0x45c516a7,0x4929f980) off8=(0xaaaaaaaa,0xaaaaaaaa,0x00011213,0x24253637) off1=(0x7f000112,0x13242536,0x3748495a,0x5b6c6d7e)
+RSP_RESET_PERSIST: ok=1 boot_ok=1 halt_acc_crc=0xb6ab24e9 flags=(0xa55a,0x3c69,0xd3) div=(0x2aaa,0x0000) boot_persisted=(0,0,0)
+RDP_CHROMA_KEY: ok=1 crc=0x9f6e1dcb s0=0xdf1f00e0 s1=0x7f7f00e0 s2=0x00ff00e0 s3=0x00ff00ff
+RDP_1C_LOD_DY: ok=1 crc=0x9913bcbf c1_dsdy=0x000000e0 c1_dtdy=0x000000e0 c2_dsdy=0x808080e0 c2_dtdy=0x606060e0
+RDP_YUV_FILTCONV: ok=1 crc=0xa8ced8e6 p00=0x8e0300e0 p11=0xe0e0e0e0 p22=0x003dabe0
+RDP_BILERP01: ok=1 b01_c0=0x000000e0 b01_c1=0x0000ffe0 b10_c0=0x0000ffe0 b10_c1=0x000000e0 crc=0x213b0052
+RDP_NOISE_LEVELS: ok=1 distinct=8 top3_mask=0xff min=0x10 max=0xf0 vals_crc=0x003d8b9f
+RDP_TLUT_EDGE: ok=1 bank_px=0x808000e0 bank_crc=0x4951f44b lut8_crc=0xc0adf0ba lut32_crc=0xda867d9d lut8_p0=0xa82b84e0 lut32_p0=0xa82b84e0
+RDP_FILL16_UNALIGN_CVG: ok=1 crc=0xa9bbdb0d p0=0x18c7 p1=0x18c7 p2=0x18c7 p3=0x18c7 p8=0x18c7
+RDP_DITHER_MODES: ok=1 ms1_crc=0x775b42b0 by1_crc=0x8e368288 off1_crc=0xd6933530 ms4_crc=0x65240c4b up=(2,2,0,8)
+RDP_COPY_UNALIGN_BACK: ok=1 unaln_crc=0x3dad808b negs_crc=0xc8773215 lft0_crc=0x1a44f5eb w0=0xd0df285a w1=0x5a5a5a5a
+RDP_ZBUF_4MB_BOUNDARY: skipped=1 mem=4194304
+--- TAIL_HAZARD_TESTS ---
+GAMEPAD_NO_PAK_READ_0x02: pak_wr=1 pak_rd=1 pak_w0=0x03a10280 followup_wr=1 followup_rd=1 followup_w0=0x018300aa w1=0xaaaafe00
+GAMEPAD_PAK_ADDR_CRC5: good_ok=1 good_hdr=0xa1 good_b0=0x00 good_dcrc=0x00 bad_ok=1 bad_hdr=0xa1 bad_b0=0x00 bad_dcrc=0x00
+GAMEPAD_RUMBLE_PAK: ok=1 init_hdr=0x81 init_dcrc=0x00 id_hdr=0xa1 id_b0=0x00 id_dcrc=0x00 mirror_hdr=0x81 mirror_dcrc=0x00 off_hdr=0x81 off_dcrc=0x00
+GAMEPAD_TRANSFER_PAK: ok=1 en_hdr=0xa1 en_b0=0x00 mode1=0x00 mode2=0x00 base_hdr=0xa1 base_b0=0x00 base_dcrc=0x00 hi_hdr=0xa1 hi_b0=0x00 hi_dcrc=0x00
+TLB_DUPLICATE_TS_START: ts0=0
+TLB_DUPLICATE_TS: ts0=0 ts_tlbwi=0 tlbp_idx=0x00000001 ts_tlbp=1 load_exc=SKIP load_val=0xffffffff ts_load=1 ts_after_clr=1
+FPU_INVALID_FMT_PROBE: fmt=18
+FPU_INVALID_FMT_18: exc=FPE unimpl=1 fcsr=0x01020800
+FPU_INVALID_FMT_PROBE: fmt=22
+FPU_INVALID_FMT_22: exc=FPE unimpl=1 fcsr=0x01020800
+FPU_INVALID_FMT_PROBE: fmt=31
+FPU_INVALID_FMT_31: exc=FPE unimpl=1 fcsr=0x01020800
+=== N64_R2_HWTEST DONE ===
+BUS_UNMAPPED_READ_START: addr=0xa4900000

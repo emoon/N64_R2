@@ -1,18 +1,20 @@
 # `nemu64-test` Hardware Baseline — Real PAL N64 vs `N64_R2`
 
-**Date:** 2026-12-23  
-**Test Suite:** `thelemmy/nemu64-test` (baseline below used an early `"N6LG"` RDRAM log mirror at `0xA078_0000`; for the reproducible 4 MiB Jumper Pak + `"N6LG"` (`0x0034_0000`) patch and build guide that runs the full base suite including TLB tests on 4 MiB hardware, see [tools/nemu64_test/README.md](../../tools/nemu64_test/README.md))  
-**Hardware Oracle:** Real PAL N64 (4 MiB Jumper Pak) + SummerCart64 `v2.20.2`  
-**FPGA Target:** Replay 2 (`N64_R2` PR persona `0x4e363401`, 8 MiB RDRAM)
+**Date:** 2026-12-24 (updated with 4 MiB Jumper Pak PAL N64 oracle & Replay 2 re-run)  
+**Test Suite:** `thelemmy/nemu64-test` commit `747bf57c` patched with [tools/nemu64_test/4mib-and-n6lg.patch](../../tools/nemu64_test/4mib-and-n6lg.patch) (`"N6LG"` RDRAM log at `0x0034_0000`, `HEAP_END = 3 MiB`). See [tools/nemu64_test/README.md](../../tools/nemu64_test/README.md).  
+**Hardware Oracle:** Real PAL N64 (4 MiB Jumper Pak) + SummerCart64 `v2.20.2` ([golden/nemu64-test-base-4mib-pal-n64.log](golden/nemu64-test-base-4mib-pal-n64.log))  
+**FPGA Target:** Replay 2 (`N64_R2` PR persona `0x4e363401`, loaded `unified_pr_0189e204`, 8 MiB RDRAM)
 
 ---
 
 ## 1. Base Suite Summary
 
-- **Real PAL N64:** **1,042 / 1,042 passed** up to the TLB tests where the 4 MiB Jumper Pak hit `nemu64-test`'s hardcoded `HEAP_END = 7 MiB`.
-- **`N64_R2` (3 passes skipping hangs/panics):**
-  - **All ~185 RSP tests and ~180 FPU tests PASSED.**
-  - **~15 distinct functional bug groups** and **5 hang / exception-storm groups** identified.
+- **Real PAL N64 (4 MiB patched, unskipped):** **`4,715 / 4,715` passed (100%)** in `13.64s`, including all TLB tests!
+- **`N64_R2` (`unified_pr_0189e204`, 2026-12-24 re-run):** Ran 858 lines cleanly through the previously failing groups; only **2 failure families** appeared before stopping at `Reserved COP1 encodings raise FPE (unimplemented)`:
+  1. **`Status.RE` (Reverse-Endian user mode)** — 7 tests (`RE user mode stores`, `partial stores matrix`, `partial loads matrix`, `loads`, `LL/LLD/SC/SCD`, `execute from uncached/cached`, `unmapped access keeps raw BadVAddr`).
+  2. **`Reserved COP1 encodings raise FPE (unimplemented)`** — 7 subcases returning `CopUnusable (0xb)` instead of `FPE (0xf)`.
+
+*(Historical 2026-12-23 pre-fix failure groups retained below for reference.)*
 
 ### Confirmed Functional Failure Groups on `N64_R2`
 
