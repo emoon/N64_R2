@@ -82,5 +82,9 @@ pub fn run_all() {
     cpu_fpu_cache::run_tail_tlb_duplicate_ts();
     cpu_fpu_cache::run_tail_invalid_cop1_fmt();
 
+    // Emit DONE before the unmapped bus probe: 0xA490_0000 hangs both unfixed memorymux.vhd
+    // and real N64 silicon, so r2_test_runner must see the DONE marker before the bus freezes.
     println!("=== N64_R2_HWTEST DONE ===");
+    crate::render_console();
+    vi::run_tail_unmapped_bus();
 }

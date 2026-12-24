@@ -73,11 +73,17 @@ pub struct Interrupt {
 }
 
 fn read(reg: RegisterOffset) -> u32 {
-    unsafe { MI_BASE_REG.add(reg as usize >> 2).read_volatile() }
+    // SAFETY: MI MMIO register base is valid uncached KSEG1; wrapping_add avoids provenance UB.
+    unsafe { MI_BASE_REG.wrapping_add(reg as usize >> 2).read_volatile() }
 }
 
 fn write(reg: RegisterOffset, value: u32) {
-    unsafe { MI_BASE_REG.add(reg as usize >> 2).write_volatile(value) }
+    // SAFETY: MI MMIO register base is valid uncached KSEG1; wrapping_add avoids provenance UB.
+    unsafe {
+        MI_BASE_REG
+            .wrapping_add(reg as usize >> 2)
+            .write_volatile(value)
+    }
 }
 
 fn interrupt() -> Interrupt {
@@ -103,6 +109,18 @@ pub fn clear_interrupt_mask() {
 #[allow(dead_code)]
 pub fn interrupt_mask() -> Interrupt {
     Interrupt::new_with_raw_value(read(RegisterOffset::InterruptMask))
+}
+
+pub fn mode() -> u32 {
+    read(RegisterOffset::Mode)
+}
+
+pub fn set_mode(value: u32) {
+    write(RegisterOffset::Mode, value);
+}
+
+pub fn version() -> u32 {
+    read(RegisterOffset::Version)
 }
 
 pub fn is_sp_interrupt() -> bool {
