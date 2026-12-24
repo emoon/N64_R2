@@ -54,3 +54,9 @@ add_ghdl_test(rdp_combine_color tb_rdp_combine_color
     ${CMAKE_SOURCE_DIR}/rtl/RDP_CombineColor.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdp_combine_color.vhd
 )
+
+add_ghdl_test(gamepad tb_gamepad
+    ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/Gamepad.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_gamepad.vhd
+)
