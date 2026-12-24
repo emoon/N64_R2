@@ -324,11 +324,7 @@ begin
                         when 5x"00" => -- icache index invalidate
                            state            <= COMMANDDONE;
                            tag_wren_a       <= '1';
-                           if (tag_q_b2(20) = '1') then
-                              tag_data_a    <= '0' & std_logic_vector(cmd_addr(31 downto 12));
-                           else
-                              tag_data_a    <= '0' & tag_q_b2(19 downto 0);
-                           end if;
+                           tag_data_a       <= '0' & std_logic_vector(cmd_addr(31 downto 12));
                            cmd_modified_tag <= '1';
 
                         when 5x"04" => -- icache index load tag
