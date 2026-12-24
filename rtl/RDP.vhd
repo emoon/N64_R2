@@ -525,7 +525,9 @@ begin
                      var_dataRead(3)  := DPC_STATUS_start_gclk;
                      var_dataRead(4)  := rdp_tmem_busy;
                      var_dataRead(5)  := rdp_pipe_busy or DPC_STATUS_start_gclk; -- stays set from DP_END until SyncFull
-                     var_dataRead(6)  := rdp_buf_busy;
+                     -- Keep DP_STATUS.BUFFER_BUSY (bit 6) cleared as in upstream N64_MiSTer; rdp_buf_busy drives DPC_BUFBUSY counter.
+                     -- Exposing rdp_buf_busy in b8b7eef caused nemu64-test 'RDP STATUS: Flags during a run' to read 0xe8 instead of 0xa8.
+                     var_dataRead(6)  := '0';
                      var_dataRead(7)  := DPC_STATUS_cbuf_ready;
                      var_dataRead(8)  := DPC_STATUS_dma_busy;
                      var_dataRead(9)  := DPC_STATUS_end_pending;
