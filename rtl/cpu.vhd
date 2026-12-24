@@ -2963,8 +2963,9 @@ begin
                      if (decodecalcMULT = '1') then
                         hilocalc <= HILOCALC_MULT;
                         mulsign  <= '1';
-                        mul1     <= std_logic_vector(resize(signed(value1(31 downto 0)), 64));
-                        mul2     <= std_logic_vector(resize(signed(value2(31 downto 0)), 64));
+                        -- VR4300i MULT multiplies 64-bit signed rs by 35-bit signed rt (sign-extended from bit 34)
+                        mul1     <= std_logic_vector(value1);
+                        mul2     <= std_logic_vector(resize(signed(value2(34 downto 0)), 64));
                         hiloWait <= 4;
                         stall3   <= '1';
                      end if;
@@ -3453,11 +3454,13 @@ begin
                   when LOADTYPE_BYTE  => writebackData <= x"00000000" & x"000000" & read4_dataReadData(7 downto 0);
                   when LOADTYPE_WORD  => writebackData <= x"00000000" & x"0000" & byteswap16(read4_dataReadData(15 downto 0));
                   when LOADTYPE_RIGHT =>
+                     -- VR4300i LWR sign-extends bit 31 only when all 4 bytes are loaded (offset 3);
+                     -- offsets 0..2 preserve rt(63 downto 32)
                      case (to_integer(read4_Addr(1 downto 0))) is
                         when 3 => writebackData <= unsigned(resize(signed(read4_dataReadRot32(31 downto 0)), 64));
-                        when 2 => writebackData <= unsigned(resize(signed(read4_oldData(31 downto 24)) & signed(read4_dataReadRot32(31 downto  8)), 64));
-                        when 1 => writebackData <= unsigned(resize(signed(read4_oldData(31 downto 16)) & signed(read4_dataReadRot32(31 downto 16)), 64));
-                        when 0 => writebackData <= unsigned(resize(signed(read4_oldData(31 downto  8)) & signed(read4_dataReadRot32(31 downto 24)), 64));
+                        when 2 => writebackData <= read4_oldData(63 downto 24) & read4_dataReadRot32(31 downto  8);
+                        when 1 => writebackData <= read4_oldData(63 downto 16) & read4_dataReadRot32(31 downto 16);
+                        when 0 => writebackData <= read4_oldData(63 downto  8) & read4_dataReadRot32(31 downto 24);
                         when others => null;
                      end case;
                      
