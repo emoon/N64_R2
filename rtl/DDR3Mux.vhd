@@ -58,6 +58,7 @@ entity DDR3Mux is
       clk1x            : in  std_logic;
       clk2x            : in  std_logic;
       clk2xIndex       : in  std_logic;
+      reset            : in  std_logic := '0';
       
       RAMSIZE8         : in  std_logic;
       slow_in          : in  std_logic_vector(3 downto 0); 
@@ -148,6 +149,7 @@ architecture arch of DDR3Mux is
    -- rsp fifo
    signal rspfifo_Dout     : std_logic_vector(84 downto 0);
    signal rspfifo_Rd       : std_logic := '0';      
+   signal rspfifo_rst      : std_logic;
    
    -- rdp fifo
    signal rdpfifo_Dout     : std_logic_vector(91 downto 0);
@@ -218,6 +220,35 @@ begin
       variable activeIndex   : integer range 0 to DDR3MUXCOUNT - 1;
    begin
       if rising_edge(clk2x) then
+      if (reset = '1') then
+         ddr3State       <= IDLE;
+         req_latched     <= (others => '0');
+         readCount       <= (others => '0');
+         timeoutCount    <= (others => '0');
+         remain          <= (others => '0');
+         lastReadReq     <= '1';
+         done            <= (others => (others => '0'));
+         granted         <= (others => (others => '0'));
+         rdram_done      <= (others => '0');
+         rdram_granted   <= (others => '0');
+         rdram_granted2X <= (others => '0');
+         ddr3_WE         <= '0';
+         ddr3_RD         <= '0';
+         ddr3_BURSTCNT   <= (others => '0');
+         rspfifo_Rd      <= '0';
+         rdpfifo_Rd      <= '0';
+         rdpfifoZ_Rd     <= '0';
+         PIfifo_Rd       <= '0';
+         VIFBfifo_Rd     <= '0';
+         slowcnt         <= (others => '0');
+         ddr3_DOUT_READY_1 <= '0';
+         error           <= '0';
+         error_outReq    <= '0';
+         error_outRSP    <= '0';
+         error_outRDP    <= '0';
+         error_outRDPZ   <= '0';
+         error_outPI     <= '0';
+      else
       
          error          <= '0';
          error_outReq   <= '0';
@@ -327,10 +358,14 @@ begin
                      remain    <= rdram_burstcount(activeIndex) - 16#FF#;
    
                      if (rdram_rnw(activeIndex) = '1') then
-                        ddr3State                     <= WAITREAD;
-                        ddr3_RD                       <= '1';
-                        granted(activeIndex)          <= use2Xclock & '1'; 
-                        rdram_granted2X(activeIndex)  <= '1';
+                        if (rdram_burstcount(activeIndex) = 0) then
+                           done(activeIndex)             <= use2Xclock & '1';
+                        else
+                           ddr3State                     <= WAITREAD;
+                           ddr3_RD                       <= '1';
+                           granted(activeIndex)          <= use2Xclock & '1'; 
+                           rdram_granted2X(activeIndex)  <= '1';
+                        end if;
                      else
                         ddr3_WE                       <= '1';
                         done(activeIndex)             <= use2Xclock & '1'; 
@@ -462,9 +497,12 @@ begin
          end case;
 
       end if;
+      end if;
    end process;
    
    
+   rspfifo_rst <= rspfifo_reset or reset;
+
    iRSPFifo: entity mem.SyncFifoFallThrough
    generic map
    (
@@ -475,7 +513,7 @@ begin
    port map
    ( 
       clk      => clk2x,
-      reset    => rspfifo_reset,  
+      reset    => rspfifo_rst,  
       Din      => rspfifo_Din,     
       Wr       => (rspfifo_Wr and clk2xIndex),
       Full     => error_fifo,    
@@ -495,7 +533,7 @@ begin
    port map
    ( 
       clk      => clk2x,
-      reset    => '0',  
+      reset    => reset,  
       Din      => rdpfifo_Din,     
       Wr       => (rdpfifo_Wr and clk2xIndex),
       Full     => open,    
@@ -515,7 +553,7 @@ begin
    port map
    ( 
       clk      => clk2x,
-      reset    => '0',  
+      reset    => reset,  
       Din      => rdpfifoZ_Din,     
       Wr       => (rdpfifoZ_Wr and clk2xIndex),
       Full     => open,    
@@ -535,7 +573,7 @@ begin
    port map
    ( 
       clk      => clk2x,
-      reset    => '0',  
+      reset    => reset,  
       Din      => PIFifo_Din,     
       Wr       => (PIFifo_Wr and clk2xIndex),
       Full     => open,    
@@ -555,7 +593,7 @@ begin
    port map
    ( 
       clk      => clk2x,
-      reset    => '0',  
+      reset    => reset,  
       Din      => VIFBfifo_Din,     
       Wr       => (VIFBfifo_Wr and clk2xIndex),
       Full     => open,    

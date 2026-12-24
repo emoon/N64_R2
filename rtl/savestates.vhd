@@ -15,6 +15,7 @@ entity savestates is
       clk1x                   : in  std_logic;  
       clk93                   : in  std_logic;  
       reset_in                : in  std_logic;
+      hard_reset              : in  std_logic := '0';
       softreset               : in  std_logic;
       reset_out_1x            : out std_logic := '0';
       reset_out_93            : out std_logic := '0';
@@ -687,7 +688,32 @@ begin
 
          reset_in_1  <= reset_in;
          softreset_1 <= softreset;
-         if (reset_in = '1' and reset_in_1 = '0') then
+         if (hard_reset = '1') then
+            state             <= IDLE;
+            savestate_pause   <= '0';
+            reset_intern      <= '1';
+            reset_internCPU   <= '0';
+            ss_reset_1x       <= '1';
+            ss_reset_1xCPU    <= '0';
+            reset_out_1x      <= '1';
+            rdram_request     <= '0';
+            retries           <= (others => '0');
+            retry_wait        <= 0;
+            reset_in_1        <= '0';
+            loading_ss        <= '0';
+            loading_savestate <= '0';
+            resetMode         <= '0';
+            savemode          <= '0';
+            romcopy_active    <= '0';
+            romcopy_latched   <= '0';
+            settle            <= 0;
+            count             <= 0;
+            RAMAddrNext       <= (others => '0');
+            cpu_PRENMI_1x     <= '0';
+            PIF_Softreset     <= '0';
+            SS_wren           <= (others => '0');
+            SS_rden           <= (others => '0');
+         elsif (reset_in = '1' and reset_in_1 = '0') then
             if (state /= ROMCOPY_REQUEST and state /= ROMCOPY_READ) then
                state    <= IDLE;
             end if;

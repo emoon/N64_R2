@@ -786,31 +786,39 @@ begin
    process (clk2x)
    begin
       if rising_edge(clk2x) then
-         
-         if (rdram_granted = '1') then
-            RDRAM_fillAddr <= (others => '0');
-            if (memState = WAITCOMMANDDATA) then
-               commandRAMstore <= '1';
-            elsif (memState = WAITTEXTUREDATA) then
-               TextureReqRAMstore <= '1';            
-            elsif (memState = WAITFBDATA and rdram_finished = '0') then
-               FBRAMstore        <= '1';
-               RDRAM_fillAddr(9) <= FBoddSaved;
-            elsif (memState = WAITFBDATA and rdram_finished = '1') then
-               FBRAMstoreZ       <= '1';
-               RDRAM_fillAddr(9) <= FBoddSaved;
-            end if;
-         elsif (ddr3_DOUT_READY = '1') then
-            RDRAM_fillAddr(8 downto 0) <= RDRAM_fillAddr(8 downto 0) + 1;
-         end if;
-         
-         if (rdram_done = '1') then
+         if (reset = '1') then
+            RDRAM_fillAddr     <= (others => '0');
             commandRAMstore    <= '0';
             TextureReqRAMstore <= '0';
             FBRAMstore         <= '0';
             FBRAMstoreZ        <= '0';
-         end if;
+         else
          
+            if (rdram_granted = '1') then
+               RDRAM_fillAddr <= (others => '0');
+               if (memState = WAITCOMMANDDATA) then
+                  commandRAMstore <= '1';
+               elsif (memState = WAITTEXTUREDATA) then
+                  TextureReqRAMstore <= '1';            
+               elsif (memState = WAITFBDATA and rdram_finished = '0') then
+                  FBRAMstore        <= '1';
+                  RDRAM_fillAddr(9) <= FBoddSaved;
+               elsif (memState = WAITFBDATA and rdram_finished = '1') then
+                  FBRAMstoreZ       <= '1';
+                  RDRAM_fillAddr(9) <= FBoddSaved;
+               end if;
+            elsif (ddr3_DOUT_READY = '1') then
+               RDRAM_fillAddr(8 downto 0) <= RDRAM_fillAddr(8 downto 0) + 1;
+            end if;
+            
+            if (rdram_done = '1') then
+               commandRAMstore    <= '0';
+               TextureReqRAMstore <= '0';
+               FBRAMstore         <= '0';
+               FBRAMstoreZ        <= '0';
+            end if;
+
+         end if;
       end if;
    end process; 
    

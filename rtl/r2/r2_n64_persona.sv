@@ -305,6 +305,8 @@ module R2_Amiga_Block
         .clk2x                 (i_clk_n64_2x),
         .clkvid                (i_clk_n64_vid),
         .reset                 (core_reset),
+        .ddr3_reset            (rst_rdram_mem),
+        .core_hard_reset       (rst_core | rst_rdram_core),
         .softreset             (ctrl.soft_reset),
         .pause                 (ctrl.pause),
         .errorCodesOn          (ctrl.error_codes),

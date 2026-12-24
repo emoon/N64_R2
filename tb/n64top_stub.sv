@@ -12,6 +12,8 @@ module n64top #(
     input  logic        clk2x,
     input  logic        clkvid,
     input  logic        reset,
+    input  logic        ddr3_reset = 1'b0,
+    input  logic        core_hard_reset = 1'b0,
     input  logic        softreset,
     input  logic        pause,
     input  logic        errorCodesOn,

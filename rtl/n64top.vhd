@@ -20,6 +20,8 @@ entity n64top is
       clk2x                   : in  std_logic;
       clkvid                  : in  std_logic;
       reset                   : in  std_logic;
+      ddr3_reset              : in  std_logic := '0';
+      core_hard_reset         : in  std_logic := '0';
       softreset               : in  std_logic;
       pause                   : in  std_logic;
       errorCodesOn            : in  std_logic;
@@ -589,7 +591,11 @@ begin
    process (clk1x)
    begin
       if rising_edge(clk1x) then
-         if (rdram_done(DDR3MUX_SS)    = '1') then ss_done_cnt <= ss_done_cnt + 1; end if;
+         if (core_hard_reset = '1') then
+            ss_done_cnt <= (others => '0');
+         elsif (rdram_done(DDR3MUX_SS) = '1') then
+            ss_done_cnt <= ss_done_cnt + 1;
+         end if;
       end if;
    end process;
 
@@ -1422,6 +1428,7 @@ begin
       clk1x            => clk1x,           
       clk2x            => clk2x,  
       clk2xIndex       => clk2xIndex, 
+      reset            => ddr3_reset,
       
       RAMSIZE8         => RAMSIZE8,
       slow_in          => DDR3SLOW,
@@ -1725,6 +1732,7 @@ begin
       clk1x                   => clk1x,
       clk93                   => clk93,
       reset_in                => reset,
+      hard_reset              => core_hard_reset,
       softreset               => softreset,
       reset_out_1x            => reset_intern_1x,
       reset_out_93            => reset_intern_93,

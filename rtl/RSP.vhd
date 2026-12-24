@@ -247,6 +247,8 @@ begin
       
          if (reset = '1') then
             
+            fifoin_reset               <= '1';
+            fifoout_reset              <= '1';
             bus_done                   <= '0';
 
             SP_DMA_SPADDR              <= (others => '0');
@@ -668,13 +670,16 @@ begin
    process (clk2x)
    begin
       if rising_edge(clk2x) then
-         
-         if (rdram_granted = '1') then
-            dma_store <= '1';
-         end if;
-         
-         if (rdram_done = '1') then
+         if (fifoin_reset = '1' or reset = '1') then
             dma_store <= '0';
+         else
+            if (rdram_granted = '1') then
+               dma_store <= '1';
+            end if;
+            
+            if (rdram_done = '1') then
+               dma_store <= '0';
+            end if;
          end if;
          
       end if;
