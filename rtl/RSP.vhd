@@ -220,6 +220,25 @@ begin
    
    process (clk1x)
       variable var_dataRead : std_logic_vector(31 downto 0) := (others => '0');
+
+      procedure start_active_dma(
+         sp_addr  : unsigned(12 downto 3);
+         ram_addr : unsigned(23 downto 3);
+         len      : unsigned(11 downto 3);
+         count    : unsigned(7 downto 0);
+         skip     : unsigned(11 downto 3);
+         is_write : std_logic
+      ) is
+      begin
+         SP_STATUS_dmabusy      <= '1';
+         dma_isWrite            <= is_write;
+         SP_DMA_CURRENT_SPADDR  <= sp_addr;
+         SP_DMA_CURRENT_RAMADDR <= ram_addr;
+         SP_DMA_CURRENT_LEN     <= len;
+         SP_DMA_CURRENT_COUNT   <= count;
+         SP_DMA_CURRENT_SKIP    <= skip;
+         SP_DMA_CURRENT_WORKLEN <= ('0' & len) + 1;
+      end procedure;
    begin
       if rising_edge(clk1x) then
       
@@ -350,8 +369,8 @@ begin
                when x"40010" => 
                   var_dataRead(0)  := SP_STATUS_halt;    
                   var_dataRead(1)  := SP_STATUS_broke;    
-                  var_dataRead(2)  := SP_STATUS_dmabusy or SP_STATUS_dmafull; -- games check for busy right after starting DMA in previous cycle
-                  var_dataRead(3)  := SP_STATUS_dmafull;  
+                  var_dataRead(2)  := SP_STATUS_dmabusy;
+                  var_dataRead(3)  := SP_STATUS_dmafull;
                   var_dataRead(4)  := SP_STATUS_iofull;    
                   var_dataRead(5)  := SP_STATUS_singlestep;    
                   var_dataRead(6)  := SP_STATUS_irqonbreak;    
@@ -364,7 +383,7 @@ begin
                   var_dataRead(13) := SP_STATUS_signal6set;    
                   var_dataRead(14) := SP_STATUS_signal7set;    
                when x"40014" => var_dataRead(0) := SP_STATUS_dmafull;    
-               when x"40018" => var_dataRead(0) := SP_STATUS_dmabusy or SP_STATUS_dmafull; -- games check for busy right after starting DMA in previous cycle  
+               when x"40018" => var_dataRead(0) := SP_STATUS_dmabusy;
                when x"4001C" => 
                   var_dataRead(0) := SP_SEMAPHORE;   
                   if ((bus_reg_req_read = '1' and core_reg_RSP_write = '0') or core_reg_RSP_read = '1') then       
@@ -407,14 +426,33 @@ begin
             if ((bus_reg_req_write = '1' and core_reg_RSP_read = '0') or core_reg_RSP_write = '1') then
                
                case (reg_addr(19 downto 2) & "00") is
-                  when x"40000" => SP_DMA_SPADDR  <= unsigned(reg_dataWrite(12 downto 3));   
-                  when x"40004" => SP_DMA_RAMADDR <= unsigned(reg_dataWrite(23 downto 3));   
-                  when x"40008" | x"4000C" => 
-                     SP_DMA_LEN    <= unsigned(reg_dataWrite(11 downto  3));     
-                     SP_DMA_COUNT  <= unsigned(reg_dataWrite(19 downto 12));     
-                     SP_DMA_SKIP   <= unsigned(reg_dataWrite(31 downto 23));
-                     SP_STATUS_dmafull <= '1';
-                     if (reg_addr(19 downto 2) & "00" = x"40008") then dma_next_isWrite <= '0'; else dma_next_isWrite <= '1'; end if;
+                  when x"40000" =>
+                     if (SP_STATUS_dmafull = '0') then
+                        SP_DMA_SPADDR <= unsigned(reg_dataWrite(12 downto 3));
+                     end if;
+                  when x"40004" =>
+                     if (SP_STATUS_dmafull = '0') then
+                        SP_DMA_RAMADDR <= unsigned(reg_dataWrite(23 downto 3));
+                     end if;
+                  when x"40008" | x"4000C" =>
+                     if (SP_STATUS_dmafull = '0') then
+                        if (SP_STATUS_dmabusy = '0') then
+                           start_active_dma(
+                              SP_DMA_SPADDR,
+                              SP_DMA_RAMADDR,
+                              unsigned(reg_dataWrite(11 downto  3)),
+                              unsigned(reg_dataWrite(19 downto 12)),
+                              unsigned(reg_dataWrite(31 downto 23)),
+                              reg_addr(2)
+                           );
+                        else
+                           SP_DMA_LEN        <= unsigned(reg_dataWrite(11 downto  3));
+                           SP_DMA_COUNT      <= unsigned(reg_dataWrite(19 downto 12));
+                           SP_DMA_SKIP       <= unsigned(reg_dataWrite(31 downto 23));
+                           SP_STATUS_dmafull <= '1';
+                           dma_next_isWrite  <= reg_addr(2);
+                        end if;
+                     end if;
                   when x"40010" => 
                      if (reg_dataWrite(0 ) = '1' and reg_dataWrite(1 ) = '0') then SP_STATUS_halt        <= '0'; end if;
                      if (reg_dataWrite(1 ) = '1' and reg_dataWrite(0 ) = '0') then SP_STATUS_halt        <= '1'; end if;
@@ -453,7 +491,11 @@ begin
             end if;
 
             if (sstep_halt_core = '1') then
-               SP_STATUS_halt <= '1';
+               SP_STATUS_halt  <= '1';
+               SP_STATUS_broke <= '1';
+               if (SP_STATUS_irqonbreak = '1') then
+                  irq_out <= '1';
+               end if;
             end if;
             
             -- Bus/DMA Memory access
@@ -623,22 +665,23 @@ begin
                                  SP_DMA_CURRENT_RAMADDR  <= SP_DMA_CURRENT_RAMADDR + SP_DMA_CURRENT_SKIP;
                                  SP_DMA_CURRENT_WORKLEN  <= ('0' & SP_DMA_CURRENT_LEN) + 1;
                               else
-                                 SP_DMA_CURRENT_LEN      <= (others => '1');
-                                 SP_STATUS_dmabusy       <= '0';
+                                 if (SP_STATUS_dmafull = '1') then
+                                    SP_STATUS_dmafull <= '0';
+                                    start_active_dma(
+                                       SP_DMA_SPADDR,
+                                       SP_DMA_RAMADDR,
+                                       SP_DMA_LEN,
+                                       SP_DMA_COUNT,
+                                       SP_DMA_SKIP,
+                                       dma_next_isWrite
+                                    );
+                                 else
+                                    SP_DMA_CURRENT_LEN <= (others => '1');
+                                    SP_STATUS_dmabusy  <= '0';
+                                 end if;
                               end if;
                            end if;
                         end if;
-                        
-                     elsif (SP_STATUS_dmafull = '1') then
-                        SP_STATUS_dmabusy       <= '1';
-                        SP_STATUS_dmafull       <= '0';
-                        dma_isWrite             <= dma_next_isWrite;
-                        SP_DMA_CURRENT_SPADDR   <= SP_DMA_SPADDR;
-                        SP_DMA_CURRENT_RAMADDR  <= SP_DMA_RAMADDR;
-                        SP_DMA_CURRENT_LEN      <= SP_DMA_LEN;
-                        SP_DMA_CURRENT_COUNT    <= SP_DMA_COUNT;
-                        SP_DMA_CURRENT_SKIP     <= SP_DMA_SKIP;
-                        SP_DMA_CURRENT_WORKLEN  <= ('0' & SP_DMA_LEN) + 1;
                      end if;
 
                   end if;
