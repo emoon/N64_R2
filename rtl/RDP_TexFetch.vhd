@@ -33,8 +33,6 @@ entity RDP_TexFetch is
             
       tex_addr             : out tTextureRamAddr;
       tex_data_in          : in  tTextureRamData;
-      PaletteAddr          : out tPaletteRamAddr;
-      PaletteRamData       : in  tPaletteRamData;
       
       -- synthesis translate_off
       export_TextureAddr   : out tcolor4_u12;
@@ -78,6 +76,8 @@ architecture arch of RDP_TexFetch is
    signal addr_calcR1            : unsigned(12 downto 0);
    signal addr_calcR2            : unsigned(12 downto 0);
    signal addr_calcR3            : unsigned(12 downto 0);
+   signal addr_loR1              : unsigned(12 downto 0);
+   signal addr_loR3              : unsigned(12 downto 0);
 
    -- first cycle   
    signal settings_tile_1        : tsettings_tile; 
@@ -85,8 +85,6 @@ architecture arch of RDP_TexFetch is
    signal settings_tile1_1       : tsettings_tile := SETTINGSTILEINIT; 
    signal tex_data_1             : tTextureRamData := (others => (others => '0'));   
    signal tex_data               : tTextureRamData;      
-   signal pal_data_1             : tPaletteRamData := (others => (others => '0'));   
-   signal pal_data               : tPaletteRamData;   
    
    signal frac_S_1               : unsigned(4 downto 0);
    signal frac_T_1               : unsigned(4 downto 0);   
@@ -94,23 +92,34 @@ architecture arch of RDP_TexFetch is
    signal frac_T_1_s1            : unsigned(4 downto 0) := (others => '0');   
    signal frac_S_1_s2            : unsigned(4 downto 0) := (others => '0');
    signal frac_T_1_s2            : unsigned(4 downto 0) := (others => '0');
+   signal s0_odd_1               : std_logic;
+   signal s0_odd_1_s1            : std_logic := '0';
+   signal s0_odd_1_s2            : std_logic := '0';
    
    signal select0next            : unsigned(2 downto 0);
    signal select1next            : unsigned(2 downto 0);
    signal select2next            : unsigned(2 downto 0);
    signal select3next            : unsigned(2 downto 0);
+   signal selectLo1next          : unsigned(2 downto 0);
+   signal selectLo3next          : unsigned(2 downto 0);
    signal select0                : integer range 0 to 7;
    signal select1                : integer range 0 to 7;
    signal select2                : integer range 0 to 7;
    signal select3                : integer range 0 to 7;
+   signal selectLo1              : integer range 0 to 7;
+   signal selectLo3              : integer range 0 to 7;
    signal select0_s1             : integer range 0 to 7 := 0;
    signal select1_s1             : integer range 0 to 7 := 0;
    signal select2_s1             : integer range 0 to 7 := 0;
    signal select3_s1             : integer range 0 to 7 := 0;
+   signal selectLo1_s1           : integer range 0 to 7 := 0;
+   signal selectLo3_s1           : integer range 0 to 7 := 0;
    signal select0_s2             : integer range 0 to 7 := 0;
    signal select1_s2             : integer range 0 to 7 := 0;
    signal select2_s2             : integer range 0 to 7 := 0;
    signal select3_s2             : integer range 0 to 7 := 0;
+   signal selectLo1_s2           : integer range 0 to 7 := 0;
+   signal selectLo3_s2           : integer range 0 to 7 := 0;
                                  
    signal pal4Index0Next         : unsigned(1 downto 0);
    signal pal4Index1Next         : unsigned(1 downto 0);
@@ -165,7 +174,17 @@ architecture arch of RDP_TexFetch is
    signal tex8_2                 : unsigned(7 downto 0);
    signal tex8_3                 : unsigned(7 downto 0);
    
-   signal texY                   : unsigned(7 downto 0);
+   signal texY0                  : unsigned(7 downto 0);
+   signal texY1                  : unsigned(7 downto 0);
+   signal texY2                  : unsigned(7 downto 0);
+   signal texY3                  : unsigned(7 downto 0);
+
+   -- convertOne (2-cycle cycle-0 filtered output -> cycle-1 YUV convert)
+   signal conv1_U                : signed(8 downto 0);
+   signal conv1_V                : signed(8 downto 0);
+   signal conv1_mul              : tcolor3_s19 := (others => (others => '0'));
+   signal conv1_Y_1              : unsigned(7 downto 0) := (others => '0');
+   signal conv1_color            : tcolor3_u9;
   
    -- synthesis translate_off
    signal addr_base_1            : unsigned(11 downto 0);
@@ -194,6 +213,20 @@ architecture arch of RDP_TexFetch is
    signal texmode                : unsigned(1 downto 0);
    signal texmode_s1             : unsigned(1 downto 0) := (others => '0');
    signal texmode_s2             : unsigned(1 downto 0) := (others => '0');
+
+   signal frac_S_rg_2_calc       : signed(5 downto 0);
+   signal frac_T_rg_2_calc       : signed(5 downto 0);
+   signal frac_S_rg_2            : signed(5 downto 0);
+   signal frac_T_rg_2            : signed(5 downto 0);
+   signal frac_S_rg_2_s1         : signed(5 downto 0) := (others => '0');
+   signal frac_T_rg_2_s1         : signed(5 downto 0) := (others => '0');
+   signal frac_S_rg_2_s2         : signed(5 downto 0) := (others => '0');
+   signal frac_T_rg_2_s2         : signed(5 downto 0) := (others => '0');
+
+   signal texmode_rg_calc        : unsigned(1 downto 0);
+   signal texmode_rg             : unsigned(1 downto 0);
+   signal texmode_rg_s1          : unsigned(1 downto 0) := (others => '0');
+   signal texmode_rg_s2          : unsigned(1 downto 0) := (others => '0');
    
    signal tex_color_read         : tcolor3_u8 := (others => (others => '0'));
    signal tex_alpha_read         : unsigned(7 downto 0) := (others => '0');
@@ -274,6 +307,9 @@ begin
 
    -- address select
    process (all)
+      variable v_uv_s1 : signed(11 downto 0);
+      variable v_loT1  : unsigned(12 downto 0);
+      variable v_loT3  : unsigned(12 downto 0);
    begin
       
       if (settings_otherModes.cycleType = "10") then
@@ -330,6 +366,24 @@ begin
       addr_calcR1 <= addr_calcT1;
       addr_calcR2 <= addr_calcT2;
       addr_calcR3 <= addr_calcT3;
+
+      -- YUV16 chroma pairs span 2 horizontal texels: compute pair-spaced tap
+      -- (s1 + (s1 - s0)) >> 1 directly from index_S/index_SN without a second clamp/mask,
+      -- and wrap the resulting lower-TMEM address within the 2 KiB lower half.
+      if (settings_otherModes.cycleType(1) = '0' and settings_tile.Tile_format = FORMAT_YUV) then
+         v_uv_s1 := resize(signed('0' & index_SN), 12) +
+                    (resize(signed('0' & index_SN), 12) - resize(signed('0' & index_S), 12));
+         v_loT1  := unsigned(resize(v_uv_s1(11 downto 1) & "00", 13)) + (addr_base(8 downto 0)  & "0000");
+         v_loT3  := unsigned(resize(v_uv_s1(11 downto 1) & "00", 13)) + (addr_baseN(8 downto 0) & "0000");
+         v_loT1(12) := '0';
+         v_loT3(12) := '0';
+      else
+         v_loT1 := addr_calcT1;
+         v_loT3 := addr_calcT3;
+      end if;
+
+      addr_loR1 <= v_loT1;
+      addr_loR3 <= v_loT3;
       
       if (settings_otherModes.cycleType = "10" or index_T = index_TN) then
          if (index_T(0) = '1') then
@@ -337,85 +391,106 @@ begin
             addr_calcR1(3) <= not addr_calcT1(3);
             addr_calcR2(3) <= not addr_calcT2(3);
             addr_calcR3(3) <= not addr_calcT3(3);
+            addr_loR1(3)   <= not v_loT1(3);
+            addr_loR3(3)   <= not v_loT3(3);
          end if;
       elsif (index_T(0) = '1') then
          addr_calcR0(3) <= not addr_calcT0(3);
          addr_calcR1(3) <= not addr_calcT1(3);
+         addr_loR1(3)   <= not v_loT1(3);
       else
          addr_calcR2(3) <= not addr_calcT2(3);
          addr_calcR3(3) <= not addr_calcT3(3);
+         addr_loR3(3)   <= not v_loT3(3);
       end if;
       
-      select0next <= addr_calcR0(12) & addr_calcR0(3) & (not addr_calcR0(2));
-      select1next <= addr_calcR1(12) & addr_calcR1(3) & (not addr_calcR1(2));
-      select2next <= addr_calcR2(12) & addr_calcR2(3) & (not addr_calcR2(2));
-      select3next <= addr_calcR3(12) & addr_calcR3(3) & (not addr_calcR3(2));
+      select0next   <= addr_calcR0(12) & addr_calcR0(3) & (not addr_calcR0(2));
+      select1next   <= addr_calcR1(12) & addr_calcR1(3) & (not addr_calcR1(2));
+      select2next   <= addr_calcR2(12) & addr_calcR2(3) & (not addr_calcR2(2));
+      select3next   <= addr_calcR3(12) & addr_calcR3(3) & (not addr_calcR3(2));
+      selectLo1next <= addr_loR1(12)   & addr_loR1(3)   & (not addr_loR1(2));
+      selectLo3next <= addr_loR3(12)   & addr_loR3(3)   & (not addr_loR3(2));
          
-      if    (select0next(1 downto 0) = "00") then tex_addr(0) <= std_logic_vector(addr_calcR0(11 downto 4)); tex_addr(4) <= std_logic_vector(addr_calcR0(11 downto 4)); 
-      elsif (select1next(1 downto 0) = "00") then tex_addr(0) <= std_logic_vector(addr_calcR1(11 downto 4)); tex_addr(4) <= std_logic_vector(addr_calcR1(11 downto 4)); 
-      elsif (select2next(1 downto 0) = "00") then tex_addr(0) <= std_logic_vector(addr_calcR2(11 downto 4)); tex_addr(4) <= std_logic_vector(addr_calcR2(11 downto 4)); 
-      elsif (select3next(1 downto 0) = "00") then tex_addr(0) <= std_logic_vector(addr_calcR3(11 downto 4)); tex_addr(4) <= std_logic_vector(addr_calcR3(11 downto 4));
-      else tex_addr(0) <= (others => '0'); tex_addr(4) <= (others => '0'); end if;
+      if    (select0next(1 downto 0)   = "00") then tex_addr(0) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (selectLo1next(1 downto 0) = "00") then tex_addr(0) <= std_logic_vector(addr_loR1(11 downto 4));
+      elsif (select2next(1 downto 0)   = "00") then tex_addr(0) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (selectLo3next(1 downto 0) = "00") then tex_addr(0) <= std_logic_vector(addr_loR3(11 downto 4));
+      else tex_addr(0) <= (others => '0'); end if;
       
-      if    (select0next(1 downto 0) = "01") then tex_addr(1) <= std_logic_vector(addr_calcR0(11 downto 4)); tex_addr(5) <= std_logic_vector(addr_calcR0(11 downto 4)); 
-      elsif (select1next(1 downto 0) = "01") then tex_addr(1) <= std_logic_vector(addr_calcR1(11 downto 4)); tex_addr(5) <= std_logic_vector(addr_calcR1(11 downto 4)); 
-      elsif (select2next(1 downto 0) = "01") then tex_addr(1) <= std_logic_vector(addr_calcR2(11 downto 4)); tex_addr(5) <= std_logic_vector(addr_calcR2(11 downto 4)); 
-      elsif (select3next(1 downto 0) = "01") then tex_addr(1) <= std_logic_vector(addr_calcR3(11 downto 4)); tex_addr(5) <= std_logic_vector(addr_calcR3(11 downto 4));
-      else tex_addr(1) <= (others => '0'); tex_addr(5) <= (others => '0'); end if;
+      if    (select0next(1 downto 0)   = "01") then tex_addr(1) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (selectLo1next(1 downto 0) = "01") then tex_addr(1) <= std_logic_vector(addr_loR1(11 downto 4));
+      elsif (select2next(1 downto 0)   = "01") then tex_addr(1) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (selectLo3next(1 downto 0) = "01") then tex_addr(1) <= std_logic_vector(addr_loR3(11 downto 4));
+      else tex_addr(1) <= (others => '0'); end if;
       
-      if    (select0next(1 downto 0) = "10") then tex_addr(2) <= std_logic_vector(addr_calcR0(11 downto 4)); tex_addr(6) <= std_logic_vector(addr_calcR0(11 downto 4)); 
-      elsif (select1next(1 downto 0) = "10") then tex_addr(2) <= std_logic_vector(addr_calcR1(11 downto 4)); tex_addr(6) <= std_logic_vector(addr_calcR1(11 downto 4)); 
-      elsif (select2next(1 downto 0) = "10") then tex_addr(2) <= std_logic_vector(addr_calcR2(11 downto 4)); tex_addr(6) <= std_logic_vector(addr_calcR2(11 downto 4)); 
-      elsif (select3next(1 downto 0) = "10") then tex_addr(2) <= std_logic_vector(addr_calcR3(11 downto 4)); tex_addr(6) <= std_logic_vector(addr_calcR3(11 downto 4));
-      else tex_addr(2) <= (others => '0'); tex_addr(6) <= (others => '0'); end if;
+      if    (select0next(1 downto 0)   = "10") then tex_addr(2) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (selectLo1next(1 downto 0) = "10") then tex_addr(2) <= std_logic_vector(addr_loR1(11 downto 4));
+      elsif (select2next(1 downto 0)   = "10") then tex_addr(2) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (selectLo3next(1 downto 0) = "10") then tex_addr(2) <= std_logic_vector(addr_loR3(11 downto 4));
+      else tex_addr(2) <= (others => '0'); end if;
       
-      if    (select0next(1 downto 0) = "11") then tex_addr(3) <= std_logic_vector(addr_calcR0(11 downto 4)); tex_addr(7) <= std_logic_vector(addr_calcR0(11 downto 4)); 
-      elsif (select1next(1 downto 0) = "11") then tex_addr(3) <= std_logic_vector(addr_calcR1(11 downto 4)); tex_addr(7) <= std_logic_vector(addr_calcR1(11 downto 4)); 
-      elsif (select2next(1 downto 0) = "11") then tex_addr(3) <= std_logic_vector(addr_calcR2(11 downto 4)); tex_addr(7) <= std_logic_vector(addr_calcR2(11 downto 4)); 
-      elsif (select3next(1 downto 0) = "11") then tex_addr(3) <= std_logic_vector(addr_calcR3(11 downto 4)); tex_addr(7) <= std_logic_vector(addr_calcR3(11 downto 4));
-      else tex_addr(3) <= (others => '0'); tex_addr(7) <= (others => '0'); end if;
+      if    (select0next(1 downto 0)   = "11") then tex_addr(3) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (selectLo1next(1 downto 0) = "11") then tex_addr(3) <= std_logic_vector(addr_loR1(11 downto 4));
+      elsif (select2next(1 downto 0)   = "11") then tex_addr(3) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (selectLo3next(1 downto 0) = "11") then tex_addr(3) <= std_logic_vector(addr_loR3(11 downto 4));
+      else tex_addr(3) <= (others => '0'); end if;
+
+      if    (select0next(1 downto 0) = "00") then tex_addr(4) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (select1next(1 downto 0) = "00") then tex_addr(4) <= std_logic_vector(addr_calcR1(11 downto 4));
+      elsif (select2next(1 downto 0) = "00") then tex_addr(4) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (select3next(1 downto 0) = "00") then tex_addr(4) <= std_logic_vector(addr_calcR3(11 downto 4));
+      else tex_addr(4) <= (others => '0'); end if;
+
+      if    (select0next(1 downto 0) = "01") then tex_addr(5) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (select1next(1 downto 0) = "01") then tex_addr(5) <= std_logic_vector(addr_calcR1(11 downto 4));
+      elsif (select2next(1 downto 0) = "01") then tex_addr(5) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (select3next(1 downto 0) = "01") then tex_addr(5) <= std_logic_vector(addr_calcR3(11 downto 4));
+      else tex_addr(5) <= (others => '0'); end if;
+
+      if    (select0next(1 downto 0) = "10") then tex_addr(6) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (select1next(1 downto 0) = "10") then tex_addr(6) <= std_logic_vector(addr_calcR1(11 downto 4));
+      elsif (select2next(1 downto 0) = "10") then tex_addr(6) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (select3next(1 downto 0) = "10") then tex_addr(6) <= std_logic_vector(addr_calcR3(11 downto 4));
+      else tex_addr(6) <= (others => '0'); end if;
+
+      if    (select0next(1 downto 0) = "11") then tex_addr(7) <= std_logic_vector(addr_calcR0(11 downto 4));
+      elsif (select1next(1 downto 0) = "11") then tex_addr(7) <= std_logic_vector(addr_calcR1(11 downto 4));
+      elsif (select2next(1 downto 0) = "11") then tex_addr(7) <= std_logic_vector(addr_calcR2(11 downto 4));
+      elsif (select3next(1 downto 0) = "11") then tex_addr(7) <= std_logic_vector(addr_calcR3(11 downto 4));
+      else tex_addr(7) <= (others => '0'); end if;
    
       if (settings_otherModes.enTlut = '1' or settings_tile.Tile_size = SIZE_32BIT) then
-         select0next(2) <= '0';
-         select1next(2) <= '0';
-         select2next(2) <= '0';
-         select3next(2) <= '0';
+         select0next(2)   <= '0';
+         select1next(2)   <= '0';
+         select2next(2)   <= '0';
+         select3next(2)   <= '0';
+         selectLo1next(2) <= '0';
+         selectLo3next(2) <= '0';
       end if;
       
       if (settings_otherModes.enTlut = '1') then
          case (settings_tile_1.Tile_size) is
             when SIZE_4BIT =>
-               tex_addr(4) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_0);
-               tex_addr(5) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_1);
-               tex_addr(6) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_2);
-               tex_addr(7) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_3);
+               tex_addr(5) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_0);
+               tex_addr(7) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_1);
+               tex_addr(4) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_2);
+               tex_addr(6) <= std_logic_vector(settings_tile_1.Tile_palette) & std_logic_vector(tex4_3);
                
             when SIZE_8BIT =>
-               tex_addr(4) <= std_logic_vector(tex8_0);
-               tex_addr(5) <= std_logic_vector(tex8_1);
-               tex_addr(6) <= std_logic_vector(tex8_2);
-               tex_addr(7) <= std_logic_vector(tex8_3);
+               tex_addr(5) <= std_logic_vector(tex8_0);
+               tex_addr(7) <= std_logic_vector(tex8_1);
+               tex_addr(4) <= std_logic_vector(tex8_2);
+               tex_addr(6) <= std_logic_vector(tex8_3);
                
-            when SIZE_16BIT =>
-               tex_addr(4) <= std_logic_vector(tex_in0(15 downto 8));
-               tex_addr(5) <= std_logic_vector(tex_in1(15 downto 8));
-               tex_addr(6) <= std_logic_vector(tex_in2(15 downto 8));
-               tex_addr(7) <= std_logic_vector(tex_in3(15 downto 8));
-   
-            when SIZE_32BIT =>
-               tex_addr(4) <= std_logic_vector(tex_in0(15 downto 8));
-               tex_addr(5) <= std_logic_vector(tex_in1(15 downto 8));
-               tex_addr(6) <= std_logic_vector(tex_in2(15 downto 8));
-               tex_addr(7) <= std_logic_vector(tex_in3(15 downto 8));
+            when SIZE_16BIT | SIZE_32BIT =>
+               tex_addr(5) <= std_logic_vector(tex_in0(15 downto 8));
+               tex_addr(7) <= std_logic_vector(tex_in1(15 downto 8));
+               tex_addr(4) <= std_logic_vector(tex_in2(15 downto 8));
+               tex_addr(6) <= std_logic_vector(tex_in3(15 downto 8));
                
             when others => null;
          end case;
       end if;
-      
-      PaletteAddr(0) <= tex_addr(4);
-      PaletteAddr(1) <= tex_addr(5);
-      PaletteAddr(2) <= tex_addr(6);
-      PaletteAddr(3) <= tex_addr(7);
 
       -- synthesis translate_off
       export_TextureAddr(0) <= addr_calcR0(12 downto 1);
@@ -452,11 +527,14 @@ begin
    
    frac_S_1   <= frac_S_1_s2   when (step2 = '1') else frac_S_1_s1;  
    frac_T_1   <= frac_T_1_s2   when (step2 = '1') else frac_T_1_s1;  
+   s0_odd_1   <= s0_odd_1_s2   when (step2 = '1') else s0_odd_1_s1;
                                                        
    select0    <= select0_s2    when (step2 = '1') else select0_s1;   
    select1    <= select1_s2    when (step2 = '1') else select1_s1;   
    select2    <= select2_s2    when (step2 = '1') else select2_s1;   
    select3    <= select3_s2    when (step2 = '1') else select3_s1;   
+   selectLo1  <= selectLo1_s2  when (step2 = '1') else selectLo1_s1;
+   selectLo3  <= selectLo3_s2  when (step2 = '1') else selectLo3_s1;
                                                        
    pal4Index0 <= pal4Index0_s2 when (step2 = '1') else pal4Index0_s1;
    pal4Index1 <= pal4Index1_s2 when (step2 = '1') else pal4Index1_s1;
@@ -479,7 +557,6 @@ begin
       
          if (trigger = '1' or step2 = '1') then
             tex_data_1 <= tex_data_in;
-            pal_data_1 <= PaletteRamData;
          end if;
 
          if (trigger = '1') then
@@ -488,11 +565,14 @@ begin
          
             frac_S_1_s1 <= frac_S;
             frac_T_1_s1 <= frac_T;
+            s0_odd_1_s1 <= index_S(0);
             
-            select0_s1 <= to_integer(select0next);
-            select1_s1 <= to_integer(select1next);
-            select2_s1 <= to_integer(select2next);
-            select3_s1 <= to_integer(select3next);
+            select0_s1   <= to_integer(select0next);
+            select1_s1   <= to_integer(select1next);
+            select2_s1   <= to_integer(select2next);
+            select3_s1   <= to_integer(select3next);
+            selectLo1_s1 <= to_integer(selectLo1next);
+            selectLo3_s1 <= to_integer(selectLo3next);
             
             pal4Index0_s1 <= pal4Index0Next;
             pal4Index1_s1 <= pal4Index1Next;
@@ -517,11 +597,14 @@ begin
             
             frac_S_1_s2 <= frac_S;
             frac_T_1_s2 <= frac_T;
+            s0_odd_1_s2 <= index_S(0);
             
-            select0_s2 <= to_integer(select0next);
-            select1_s2 <= to_integer(select1next);
-            select2_s2 <= to_integer(select2next);
-            select3_s2 <= to_integer(select3next);
+            select0_s2   <= to_integer(select0next);
+            select1_s2   <= to_integer(select1next);
+            select2_s2   <= to_integer(select2next);
+            select3_s2   <= to_integer(select3next);
+            selectLo1_s2 <= to_integer(selectLo1next);
+            selectLo3_s2 <= to_integer(selectLo3next);
             
             pal4Index0_s2 <= pal4Index0Next;
             pal4Index1_s2 <= pal4Index1Next;
@@ -543,14 +626,13 @@ begin
       end if;
    end process;
    
-   tex_data <= tex_data_in    when (mode2 = '0') else tex_data_1;
-   pal_data <= PaletteRamData when (mode2 = '0') else pal_data_1;
+   tex_data <= tex_data_in when (mode2 = '0') else tex_data_1;
    
    -- data select   
    tex_in0 <= unsigned(tex_data(select0));
-   tex_in1 <= unsigned(tex_data(select1));
+   tex_in1 <= unsigned(tex_data(selectLo1));
    tex_in2 <= unsigned(tex_data(select2));
-   tex_in3 <= unsigned(tex_data(select3));
+   tex_in3 <= unsigned(tex_data(selectLo3));
    tex_in4 <= unsigned(tex_data((select0 mod 4) + 4));
    tex_in5 <= unsigned(tex_data((select1 mod 4) + 4));
    tex_in6 <= unsigned(tex_data((select2 mod 4) + 4));
@@ -581,7 +663,10 @@ begin
    tex8_2 <= tex_in2(15 downto 8) when (pal8Index2 = '1') else tex_in2(7 downto 0); 
    tex8_3 <= tex_in3(15 downto 8) when (pal8Index3 = '1') else tex_in3(7 downto 0); 
    
-   texY   <= tex_in4(15 downto 8) when (pal8Index0 = '1') else tex_in4(7 downto 0); 
+   texY0  <= tex_in4(15 downto 8) when (pal8Index0 = '1') else tex_in4(7 downto 0);
+   texY1  <= tex_in5(15 downto 8) when (pal8Index1 = '1') else tex_in5(7 downto 0);
+   texY2  <= tex_in6(15 downto 8) when (pal8Index2 = '1') else tex_in6(7 downto 0);
+   texY3  <= tex_in7(15 downto 8) when (pal8Index3 = '1') else tex_in7(7 downto 0);
    
    iRDP_TexSingle0 : entity work.RDP_TexSingle generic map (hasYUV => '1')
    port map
@@ -602,12 +687,12 @@ begin
       data8                => tex8_0,
       data16               => tex_in0,
       data32               => tex_in0 & tex_in4,  
-      dataY                => texY,
-      palette16            => unsigned(pal_data(0)),     
+      dataY                => texY0,
+      palette16            => unsigned(tex_data(5)),     
       
       -- synthesis translate_off
       addr_base_1          => addr_base_1,       
-      tex_palette_addr     => tex_addr(4),
+      tex_palette_addr     => tex_addr(5),
                                             
       export_TexFt_addr    => exportNext_TexFt_addr(0), 
       export_TexFt_data    => exportNext_TexFt_data(0), 
@@ -635,12 +720,12 @@ begin
       data8                => tex8_1,
       data16               => tex_in1,
       data32               => tex_in1 & tex_in5,  
-      dataY                => 8x"00",
-      palette16            => unsigned(pal_data(1)), 
+      dataY                => texY1,
+      palette16            => unsigned(tex_data(7)), 
       
       -- synthesis translate_off
       addr_base_1          => addr_base_1,       
-      tex_palette_addr     => tex_addr(5),
+      tex_palette_addr     => tex_addr(7),
                                             
       export_TexFt_addr    => exportNext_TexFt_addr(1), 
       export_TexFt_data    => exportNext_TexFt_data(1), 
@@ -668,12 +753,12 @@ begin
       data8                => tex8_2,
       data16               => tex_in2,
       data32               => tex_in2 & tex_in6,  
-      dataY                => 8x"00",
-      palette16            => unsigned(pal_data(2)), 
+      dataY                => texY2,
+      palette16            => unsigned(tex_data(4)), 
       
       -- synthesis translate_off
       addr_base_1          => addr_base_1N,       
-      tex_palette_addr     => tex_addr(6),
+      tex_palette_addr     => tex_addr(4),
                                             
       export_TexFt_addr    => exportNext_TexFt_addr(2), 
       export_TexFt_data    => exportNext_TexFt_data(2), 
@@ -701,12 +786,12 @@ begin
       data8                => tex8_3,
       data16               => tex_in3,
       data32               => tex_in3 & tex_in7,  
-      dataY                => 8x"00",
-      palette16            => unsigned(pal_data(3)),    
+      dataY                => texY3,
+      palette16            => unsigned(tex_data(6)),    
       
       -- synthesis translate_off
       addr_base_1          => addr_base_1N,       
-      tex_palette_addr     => tex_addr(7),
+      tex_palette_addr     => tex_addr(6),
                                             
       export_TexFt_addr    => exportNext_TexFt_addr(3), 
       export_TexFt_data    => exportNext_TexFt_data(3), 
@@ -721,6 +806,8 @@ begin
    
    -- filtering 
    process (all)
+      variable v_sfrac_rg : unsigned(4 downto 0);
+      variable v_filtered : boolean;
    begin
    
       if (to_integer(frac_S_1) + to_integer(frac_T_1) >= 16#20#) then
@@ -730,17 +817,46 @@ begin
          frac_S_2_calc <= '0' & signed(frac_S_1);
          frac_T_2_calc <= '0' & signed(frac_T_1);
       end if;
-      
+
+      v_filtered := (DISABLEFILTER = '0' and (settings_otherModes.sampleType = '1' or settings_otherModes.enTlut = '1'));
+      if (settings_otherModes.cycleType(1) = '0' and
+          ((step2 = '0' and settings_otherModes.biLerp0 = '0') or
+           (step2 = '1' and settings_otherModes.biLerp1 = '0'))) then
+         v_filtered := false;
+      end if;
+
       texmode_calc <= TEXMODE_UNFILTERED;
-      if (DISABLEFILTER = '0' and (settings_otherModes.sampleType = '1' or settings_otherModes.enTlut = '1')) then
+      if (v_filtered) then
          if (to_integer(frac_S_1) + to_integer(frac_T_1) >= 16#20#) then
             texmode_calc <= TEXMODE_UPPER;
          else
             texmode_calc <= TEXMODE_LOWER;
          end if;
       end if;
-      if ((settings_otherModes.biLerp0 = '0' or (settings_otherModes.biLerp1 = '0' and settings_otherModes.convertOne = '1')) and settings_otherModes.cycleType(1) = '0') then
-         texmode_calc <= TEXMODE_UNFILTERED;
+
+      if (settings_tile_1.Tile_format = FORMAT_YUV) then
+         v_sfrac_rg := s0_odd_1 & frac_S_1(4 downto 1);
+         if (to_integer(v_sfrac_rg) + to_integer(frac_T_1) >= 16#20#) then
+            frac_S_rg_2_calc <= signed(to_unsigned(16#20#, 6) - ('0' & v_sfrac_rg));
+            frac_T_rg_2_calc <= signed(to_unsigned(16#20#, 6) - ('0' & frac_T_1));
+            if (v_filtered) then
+               texmode_rg_calc <= TEXMODE_UPPER;
+            else
+               texmode_rg_calc <= TEXMODE_UNFILTERED;
+            end if;
+         else
+            frac_S_rg_2_calc <= '0' & signed(v_sfrac_rg);
+            frac_T_rg_2_calc <= '0' & signed(frac_T_1);
+            if (v_filtered) then
+               texmode_rg_calc <= TEXMODE_LOWER;
+            else
+               texmode_rg_calc <= TEXMODE_UNFILTERED;
+            end if;
+         end if;
+      else
+         frac_S_rg_2_calc <= frac_S_2_calc;
+         frac_T_rg_2_calc <= frac_T_2_calc;
+         texmode_rg_calc  <= texmode_calc;
       end if;
          
    end process;
@@ -755,6 +871,9 @@ begin
             frac_S_2_s1      <= frac_S_2_calc;
             frac_T_2_s1      <= frac_T_2_calc;
             texmode_s1       <= texmode_calc;
+            frac_S_rg_2_s1   <= frac_S_rg_2_calc;
+            frac_T_rg_2_s1   <= frac_T_rg_2_calc;
+            texmode_rg_s1    <= texmode_rg_calc;
          
          end if;
          
@@ -764,31 +883,55 @@ begin
             frac_S_2_s2      <= frac_S_2_calc;
             frac_T_2_s2      <= frac_T_2_calc;
             texmode_s2       <= texmode_calc;
+            frac_S_rg_2_s2   <= frac_S_rg_2_calc;
+            frac_T_rg_2_s2   <= frac_T_rg_2_calc;
+            texmode_rg_s2    <= texmode_rg_calc;
             
          end if;
       
       end if;
    end process;
    
-   frac_S_2 <= frac_S_2_s2 when (step2 = '1') else frac_S_2_s1;
-   frac_T_2 <= frac_T_2_s2 when (step2 = '1') else frac_T_2_s1;
-   texmode <= texmode_s2   when (step2 = '1') else texmode_s1;
-   
-   
-   filter_sub1_a <= tex_color(2) when (texmode(0) = '0') else tex_color(1);
-   filter_sub1_b <= tex_color(3) when (texmode(0) = '0') else tex_color(0);
-   filter_sub2_a <= tex_color(1) when (texmode(0) = '0') else tex_color(2);
-   filter_sub2_b <= tex_color(3) when (texmode(0) = '0') else tex_color(0);
+   frac_S_2    <= frac_S_2_s2    when (step2 = '1') else frac_S_2_s1;
+   frac_T_2    <= frac_T_2_s2    when (step2 = '1') else frac_T_2_s1;
+   texmode     <= texmode_s2     when (step2 = '1') else texmode_s1;
+   frac_S_rg_2 <= frac_S_rg_2_s2 when (step2 = '1') else frac_S_rg_2_s1;
+   frac_T_rg_2 <= frac_T_rg_2_s2 when (step2 = '1') else frac_T_rg_2_s1;
+   texmode_rg  <= texmode_rg_s2  when (step2 = '1') else texmode_rg_s1;
    
    process (all)
+      variable v_upper : std_logic;
+      variable v_fs    : signed(5 downto 0);
+      variable v_ft    : signed(5 downto 0);
    begin
       for i in 0 to 3 loop
+         if (i < 2) then
+            v_upper := not texmode_rg(0);
+            v_fs    := frac_S_rg_2;
+            v_ft    := frac_T_rg_2;
+         else
+            v_upper := not texmode(0);
+            v_fs    := frac_S_2;
+            v_ft    := frac_T_2;
+         end if;
+
+         if (v_upper = '1') then
+            filter_sub1_a(i) <= tex_color(2)(i);
+            filter_sub1_b(i) <= tex_color(3)(i);
+            filter_sub2_a(i) <= tex_color(1)(i);
+            filter_sub2_b(i) <= tex_color(3)(i);
+         else
+            filter_sub1_a(i) <= tex_color(1)(i);
+            filter_sub1_b(i) <= tex_color(0)(i);
+            filter_sub2_a(i) <= tex_color(2)(i);
+            filter_sub2_b(i) <= tex_color(0)(i);
+         end if;
       
          filter_sub1(i) <= ("00" & signed(filter_sub1_a(i)(7 downto 0))) - ("00" & signed(filter_sub1_b(i)(7 downto 0)));
          filter_sub2(i) <= ("00" & signed(filter_sub2_a(i)(7 downto 0))) - ("00" & signed(filter_sub2_b(i)(7 downto 0)));
          
-         filter_mul1(i) <= frac_S_2 * filter_sub1(i);
-         filter_mul2(i) <= frac_T_2 * filter_sub2(i);
+         filter_mul1(i) <= v_fs * filter_sub1(i);
+         filter_mul2(i) <= v_ft * filter_sub2(i);
          
          filter_sum1(i)  <= filter_mul1(i) + filter_mul2(i) + to_signed(16#10#, 16);
          filter_sum2(i)  <= (3x"0" & signed(filter_sub1_b(i)(7 downto 0))) + filter_sum1(i)(15 downto 5);
@@ -800,6 +943,15 @@ begin
    tex_color_select(1) <= tex_color(0)(1) when (texmode = TEXMODE_UNFILTERED) else '0' & unsigned(filter_sum2(1)(7 downto 0));
    tex_color_select(2) <= tex_color(0)(2) when (texmode = TEXMODE_UNFILTERED) else '0' & unsigned(filter_sum2(2)(7 downto 0));
    tex_alpha_select    <= tex_color(0)(3)(7 downto 0) when (texmode = TEXMODE_UNFILTERED) else unsigned(filter_sum2(3)(7 downto 0));  
+
+   conv1_U <= not tex_color_select(0)(7) & not tex_color_select(0)(7) & signed(tex_color_select(0)(6 downto 0))
+              when (settings_tile0_2.Tile_format = FORMAT_YUV and settings_otherModes.biLerp0 = '1') else
+              signed(tex_color_select(0));
+   conv1_V <= not tex_color_select(1)(7) & not tex_color_select(1)(7) & signed(tex_color_select(1)(6 downto 0))
+              when (settings_tile0_2.Tile_format = FORMAT_YUV and settings_otherModes.biLerp0 = '1') else
+              signed(tex_color_select(1));
+
+   conv1_color <= yuv_finish(conv1_mul, conv1_Y_1);
    
    process (clk1x)
    begin
@@ -813,6 +965,9 @@ begin
             tex_color_outnext(1) <= tex_color_select(1);
             tex_color_outnext(2) <= tex_color_select(2);
             tex_alpha_outnext    <= tex_alpha_select;
+
+            conv1_mul <= yuv_mul(conv1_U, conv1_V, settings_Convert);
+            conv1_Y_1 <= tex_color_select(2)(7 downto 0);
             
             if (mode2 = '1') then
                tex2_color_outnext(0) <= tex_color_next2(0);
@@ -842,11 +997,23 @@ begin
             tex_color_next2(1) <= tex_color_select(1);
             tex_color_next2(2) <= tex_color_select(2);
             tex_alpha_next2    <= tex_alpha_select;
-         
-            tex_color_outnext2(0) <= tex_color_next2(0);
-            tex_color_outnext2(1) <= tex_color_next2(1);
-            tex_color_outnext2(2) <= tex_color_next2(2);
-            tex_alpha_outnext2    <= tex_alpha_next2;   
+
+            if (mode2 = '1' and settings_otherModes.convertOne = '1' and settings_otherModes.biLerp1 = '0') then
+               tex_color_outnext2(0) <= conv1_color(0);
+               tex_color_outnext2(1) <= conv1_color(1);
+               tex_color_outnext2(2) <= conv1_color(2);
+               tex_alpha_outnext2    <= conv1_Y_1;
+
+               tex2_color_outnext(0) <= conv1_color(0);
+               tex2_color_outnext(1) <= conv1_color(1);
+               tex2_color_outnext(2) <= conv1_color(2);
+               tex2_alpha_outnext    <= conv1_Y_1;
+            else
+               tex_color_outnext2(0) <= tex_color_next2(0);
+               tex_color_outnext2(1) <= tex_color_next2(1);
+               tex_color_outnext2(2) <= tex_color_next2(2);
+               tex_alpha_outnext2    <= tex_alpha_next2;
+            end if;
             
             tex2_color_outnext2(0) <= tex_color_outnext(0);
             tex2_color_outnext2(1) <= tex_color_outnext(1);
@@ -894,10 +1061,10 @@ begin
          if (trigger = '1') then
             
             if (settings_otherModes.enTlut = '1') then
-               tex_copy(15 downto  0) <= unsigned(tex_data(7));
-               tex_copy(31 downto 16) <= unsigned(tex_data(6));
-               tex_copy(47 downto 32) <= unsigned(tex_data(5));
-               tex_copy(63 downto 48) <= unsigned(tex_data(4));
+               tex_copy(15 downto  0) <= unsigned(tex_data(6));
+               tex_copy(31 downto 16) <= unsigned(tex_data(4));
+               tex_copy(47 downto 32) <= unsigned(tex_data(7));
+               tex_copy(63 downto 48) <= unsigned(tex_data(5));
             else
                tex_copy <= tex_copy_read;
             end if;

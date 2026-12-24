@@ -146,6 +146,25 @@ package rdp_tb_pkg is
       aa, ab, ac, ad : natural
    ) return std_logic_vector;
 
+   function rdp_cmd_set_combine_2c(
+      a0, b0, c0, d0     : natural;
+      aa0, ab0, ac0, ad0 : natural;
+      a1, b1, c1, d1     : natural;
+      aa1, ab1, ac1, ad1 : natural
+   ) return std_logic_vector;
+
+   function rdp_cmd_set_convert(k0, k1, k2, k3, k4, k5 : integer) return std_logic_vector;
+   function rdp_cmd_set_key_r(width_r, center_r, scale_r : natural) return std_logic_vector;
+   function rdp_cmd_set_key_gb(
+      width_g, width_b : natural;
+      center_g, scale_g : natural;
+      center_b, scale_b : natural
+   ) return std_logic_vector;
+   function rdp_cmd_load_tlut(tile, sl_q2, tl_q2, sh_q2, th_q2 : natural) return std_logic_vector;
+
+   function rdp_crc32_step(crc : std_logic_vector(31 downto 0); b : std_logic_vector(7 downto 0)) return std_logic_vector;
+   impure function rdp_mem_crc32_words(base_addr : natural; num_words : natural) return std_logic_vector;
+
    function rdp_cmd_set_fill_color(val32 : std_logic_vector(31 downto 0)) return std_logic_vector;
 
    function rdp_cmd_set_prim_color(
@@ -633,26 +652,109 @@ package body rdp_tb_pkg is
       a, b, c, d     : natural;
       aa, ab, ac, ad : natural
    ) return std_logic_vector is
+   begin
+      return rdp_cmd_set_combine_2c(a, b, c, d, aa, ab, ac, ad, a, b, c, d, aa, ab, ac, ad);
+   end function;
+
+   function rdp_cmd_set_combine_2c(
+      a0, b0, c0, d0     : natural;
+      aa0, ab0, ac0, ad0 : natural;
+      a1, b1, c1, d1     : natural;
+      aa1, ab1, ac1, ad1 : natural
+   ) return std_logic_vector is
       variable w : std_logic_vector(63 downto 0) := (others => '0');
    begin
       w(61 downto 56) := std_logic_vector(to_unsigned(16#3C#, 6));
-      w(55 downto 52) := std_logic_vector(to_unsigned(a, 4));
-      w(51 downto 47) := std_logic_vector(to_unsigned(c, 5));
-      w(46 downto 44) := std_logic_vector(to_unsigned(aa, 3));
-      w(43 downto 41) := std_logic_vector(to_unsigned(ac, 3));
-      w(40 downto 37) := std_logic_vector(to_unsigned(a, 4));
-      w(36 downto 32) := std_logic_vector(to_unsigned(c, 5));
-      w(31 downto 28) := std_logic_vector(to_unsigned(b, 4));
-      w(27 downto 24) := std_logic_vector(to_unsigned(b, 4));
-      w(23 downto 21) := std_logic_vector(to_unsigned(aa, 3));
-      w(20 downto 18) := std_logic_vector(to_unsigned(ac, 3));
-      w(17 downto 15) := std_logic_vector(to_unsigned(d, 3));
-      w(14 downto 12) := std_logic_vector(to_unsigned(ab, 3));
-      w(11 downto  9) := std_logic_vector(to_unsigned(ad, 3));
-      w( 8 downto  6) := std_logic_vector(to_unsigned(d, 3));
-      w( 5 downto  3) := std_logic_vector(to_unsigned(ab, 3));
-      w( 2 downto  0) := std_logic_vector(to_unsigned(ad, 3));
+      w(55 downto 52) := std_logic_vector(to_unsigned(a0, 4));
+      w(51 downto 47) := std_logic_vector(to_unsigned(c0, 5));
+      w(46 downto 44) := std_logic_vector(to_unsigned(aa0, 3));
+      w(43 downto 41) := std_logic_vector(to_unsigned(ac0, 3));
+      w(40 downto 37) := std_logic_vector(to_unsigned(a1, 4));
+      w(36 downto 32) := std_logic_vector(to_unsigned(c1, 5));
+      w(31 downto 28) := std_logic_vector(to_unsigned(b0, 4));
+      w(27 downto 24) := std_logic_vector(to_unsigned(b1, 4));
+      w(23 downto 21) := std_logic_vector(to_unsigned(aa1, 3));
+      w(20 downto 18) := std_logic_vector(to_unsigned(ac1, 3));
+      w(17 downto 15) := std_logic_vector(to_unsigned(d0, 3));
+      w(14 downto 12) := std_logic_vector(to_unsigned(ab0, 3));
+      w(11 downto  9) := std_logic_vector(to_unsigned(ad0, 3));
+      w( 8 downto  6) := std_logic_vector(to_unsigned(d1, 3));
+      w( 5 downto  3) := std_logic_vector(to_unsigned(ab1, 3));
+      w( 2 downto  0) := std_logic_vector(to_unsigned(ad1, 3));
       return w;
+   end function;
+
+   function rdp_cmd_set_convert(k0, k1, k2, k3, k4, k5 : integer) return std_logic_vector is
+      variable w : std_logic_vector(63 downto 0) := (others => '0');
+   begin
+      w(61 downto 56) := std_logic_vector(to_unsigned(16#2C#, 6));
+      w(53 downto 45) := std_logic_vector(to_signed(k0, 9));
+      w(44 downto 36) := std_logic_vector(to_signed(k1, 9));
+      w(35 downto 27) := std_logic_vector(to_signed(k2, 9));
+      w(26 downto 18) := std_logic_vector(to_signed(k3, 9));
+      w(17 downto  9) := std_logic_vector(to_signed(k4, 9));
+      w( 8 downto  0) := std_logic_vector(to_signed(k5, 9));
+      return w;
+   end function;
+
+   function rdp_cmd_set_key_r(width_r, center_r, scale_r : natural) return std_logic_vector is
+      variable w : std_logic_vector(63 downto 0) := (others => '0');
+   begin
+      w(61 downto 56) := std_logic_vector(to_unsigned(16#2B#, 6));
+      w(27 downto 16) := std_logic_vector(to_unsigned(width_r, 12));
+      w(15 downto  8) := std_logic_vector(to_unsigned(center_r, 8));
+      w( 7 downto  0) := std_logic_vector(to_unsigned(scale_r, 8));
+      return w;
+   end function;
+
+   function rdp_cmd_set_key_gb(
+      width_g, width_b  : natural;
+      center_g, scale_g : natural;
+      center_b, scale_b : natural
+   ) return std_logic_vector is
+      variable w : std_logic_vector(63 downto 0) := (others => '0');
+   begin
+      w(61 downto 56) := std_logic_vector(to_unsigned(16#2A#, 6));
+      w(55 downto 44) := std_logic_vector(to_unsigned(width_g, 12));
+      w(43 downto 32) := std_logic_vector(to_unsigned(width_b, 12));
+      w(31 downto 24) := std_logic_vector(to_unsigned(center_g, 8));
+      w(23 downto 16) := std_logic_vector(to_unsigned(scale_g, 8));
+      w(15 downto  8) := std_logic_vector(to_unsigned(center_b, 8));
+      w( 7 downto  0) := std_logic_vector(to_unsigned(scale_b, 8));
+      return w;
+   end function;
+
+   function rdp_cmd_load_tlut(tile, sl_q2, tl_q2, sh_q2, th_q2 : natural) return std_logic_vector is
+   begin
+      return pack_rect_cmd(16#30#, sl_q2, tl_q2, sh_q2, th_q2, tile);
+   end function;
+
+   function rdp_crc32_step(crc : std_logic_vector(31 downto 0); b : std_logic_vector(7 downto 0)) return std_logic_vector is
+      variable c : std_logic_vector(31 downto 0) := crc;
+   begin
+      c(7 downto 0) := c(7 downto 0) xor b;
+      for bit_idx in 0 to 7 loop
+         if c(0) = '1' then
+            c := ('0' & c(31 downto 1)) xor x"EDB88320";
+         else
+            c := '0' & c(31 downto 1);
+         end if;
+      end loop;
+      return c;
+   end function;
+
+   impure function rdp_mem_crc32_words(base_addr : natural; num_words : natural) return std_logic_vector is
+      variable crc : std_logic_vector(31 downto 0) := x"FFFFFFFF";
+      variable w   : std_logic_vector(31 downto 0);
+   begin
+      for i in 0 to num_words - 1 loop
+         w   := rdp_mem_read_u32_be(base_addr + i * 4);
+         crc := rdp_crc32_step(crc, w(31 downto 24));
+         crc := rdp_crc32_step(crc, w(23 downto 16));
+         crc := rdp_crc32_step(crc, w(15 downto 8));
+         crc := rdp_crc32_step(crc, w(7 downto 0));
+      end loop;
+      return not crc;
    end function;
 
    function rdp_cmd_set_fill_color(val32 : std_logic_vector(31 downto 0)) return std_logic_vector is

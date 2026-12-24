@@ -29,12 +29,13 @@ entity RDP_CombineColor is
       tex2_alpha              : in  unsigned(7 downto 0);
       lod_frac                : in  unsigned(8 downto 0);
       combine_alpha           : in  signed(9 downto 0);
-      random2                 : in  unsigned(1 downto 0);
+      random3                 : in  unsigned(2 downto 0);
       
       -- synthesis translate_off
       export_Comb_R_All       : out unsigned(63 downto 0);
       -- synthesis translate_on
 
+      key_alpha               : out unsigned(7 downto 0);
       combine_color           : out tcolor3_u8
    );
 end entity;
@@ -50,6 +51,8 @@ architecture arch of RDP_CombineColor is
    signal envcolor         : tcolor3_u8;
    signal keyCenter        : tcolor3_u8;
    signal keyScale         : tcolor3_u8;
+   type tcolor3_u12 is array(0 to 2) of unsigned(11 downto 0);
+   signal keyWidth         : tcolor3_u12;
             
    signal color_sub1       : tcolor3_s16 := (others => (others => '0'));
    signal color_sub2       : tcolor3_s16 := (others => (others => '0'));
@@ -87,6 +90,10 @@ begin
    keyScale(0) <= settings_KEYRGB.scale_R;
    keyScale(1) <= settings_KEYRGB.scale_G;
    keyScale(2) <= settings_KEYRGB.scale_B;
+
+   keyWidth(0) <= settings_KEYRGB.width_R;
+   keyWidth(1) <= settings_KEYRGB.width_G;
+   keyWidth(2) <= settings_KEYRGB.width_B;
    
    process (all)
    begin
@@ -104,7 +111,7 @@ begin
             when 4 => color_sub1(i) <= 7x"00" & signed(pipeInColor(i));
             when 5 => color_sub1(i) <= x"00" & signed(envcolor(i));
             when 6 => color_sub1(i) <= 16x"100";
-            when 7 => color_sub1(i) <= x"00" & signed(random2) & "100000";
+            when 7 => if (random3(2 downto 1) = "11") then color_sub1(i) <= 7x"7F" & signed(random3) & "100000"; else color_sub1(i) <= 7x"00" & signed(random3) & "100000"; end if;
             when others => null;
          end case;
          
@@ -169,6 +176,42 @@ begin
       combiner_cut(i)   <= combiner_add(i)(23 downto 8);
    
    end generate;
+
+   process (all)
+      variable v_abs   : unsigned(23 downto 0);
+      variable v_width : unsigned(15 downto 0);
+      variable v_diff  : unsigned(15 downto 0);
+      variable v_ch    : tcolor3_u8;
+      variable v_min   : unsigned(7 downto 0);
+   begin
+      for i in 0 to 2 loop
+         if (combiner_add(i)(23) = '1') then
+            v_abs := unsigned(-combiner_add(i)(23 downto 0));
+         else
+            v_abs := unsigned(combiner_add(i)(23 downto 0));
+         end if;
+         v_width := keyWidth(i) & "0000";
+         if (v_abs(23 downto 16) /= 0 or v_width <= v_abs(15 downto 0)) then
+            v_ch(i) := x"00";
+         else
+            v_diff := v_width - v_abs(15 downto 0);
+            if (v_diff(15 downto 8) /= 0) then
+               v_ch(i) := x"FF";
+            else
+               v_ch(i) := v_diff(7 downto 0);
+            end if;
+         end if;
+      end loop;
+
+      v_min := v_ch(0);
+      if (v_ch(1) < v_min) then
+         v_min := v_ch(1);
+      end if;
+      if (v_ch(2) < v_min) then
+         v_min := v_ch(2);
+      end if;
+      key_alpha <= v_min;
+   end process;
    
 
    process (clk1x)

@@ -284,6 +284,7 @@ package pRDP is
    type tcolor3_s10 is array(0 to 2) of signed(9 downto 0);
    type tcolor3_s12 is array(0 to 2) of signed(11 downto 0);
    type tcolor3_s16 is array(0 to 2) of signed(15 downto 0);
+   type tcolor3_s19 is array(0 to 2) of signed(18 downto 0);
    type tcolor3_s20 is array(0 to 2) of signed(19 downto 0);
    type tcolor3_s32 is array(0 to 2) of signed(31 downto 0);
    
@@ -298,8 +299,9 @@ package pRDP is
    
    type tTextureRamAddr is array(0 to 7) of std_logic_vector(7 downto 0);
    type tTextureRamData is array(0 to 7) of std_logic_vector(15 downto 0);   
-   type tPaletteRamAddr is array(0 to 3) of std_logic_vector(7 downto 0);
-   type tPaletteRamData is array(0 to 3) of std_logic_vector(15 downto 0);
+
+   function yuv_mul(u, v : signed(8 downto 0); conv : tsettings_Convert) return tcolor3_s19;
+   function yuv_finish(m : tcolor3_s19; y : unsigned(7 downto 0)) return tcolor3_u9;
 
    constant SIZE_4BIT  : unsigned(1 downto 0) := "00";
    constant SIZE_8BIT  : unsigned(1 downto 0) := "01";
@@ -336,6 +338,26 @@ end package;
 
 package body pRDP is
    
+   function yuv_mul(u, v : signed(8 downto 0); conv : tsettings_Convert) return tcolor3_s19 is
+      variable res : tcolor3_s19;
+   begin
+      res(0) := v * (conv.K0 & '1');
+      res(1) := (v * (conv.K2 & '1')) + (u * (conv.K1 & '1'));
+      res(2) := u * (conv.K3 & '1');
+      return res;
+   end function;
+
+   function yuv_finish(m : tcolor3_s19; y : unsigned(7 downto 0)) return tcolor3_u9 is
+      variable add80 : signed(18 downto 0);
+      variable res   : tcolor3_u9;
+   begin
+      for i in 0 to 2 loop
+         add80  := m(i) + 16x"0080";
+         res(i) := unsigned(add80(16 downto 8) + ('0' & signed(y)));
+      end loop;
+      return res;
+   end function;
+
    -- synthesis translate_off
    procedure export_gpu32(id : integer; count: integer; item : rdp_export_type; file outfile : text) is
       variable line_out : line;

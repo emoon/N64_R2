@@ -64,7 +64,7 @@ begin
 
    lodclamp <= '1' when (texture_S(18 downto 17)       /= 0 or texture_T(18 downto 17)       /= 0 or
                          texture_S_nextX(18 downto 17) /= 0 or texture_T_nextX(18 downto 17) /= 0 or
-                         texture_S_nextY(18 downto 17) /= 0 or texture_T_nextY(18 downto 17) /= 0) else '0';
+                         (settings_otherModes.cycleType(0) = '1' and (texture_S_nextY(18 downto 17) /= 0 or texture_T_nextY(18 downto 17) /= 0))) else '0';
 
    -- LOD
    delta_S_X <= resize(texture_S_nextX(16 downto 0),18) - resize(texture_S(16 downto 0), 18);
@@ -84,18 +84,20 @@ begin
    delta_Y   <= delta_S_Yneg when (delta_S_Yneg > delta_T_Yneg) else delta_T_Yneg;
 
    process (all)
+      variable delta_max : signed(16 downto 0);
    begin
-   
-      if (delta_Y < 0 and delta_X < 0) then
-         lod <= (others => '0');
-      elsif (delta_Y > delta_X) then
-         lod <= unsigned(delta_Y(14 downto 0));
-         if (delta_Y(16 downto 14) = "111") then lod(14) <= '1'; end if;
+      if (settings_otherModes.cycleType(0) = '1' and delta_Y > delta_X) then
+         delta_max := delta_Y;
       else
-         lod <= unsigned(delta_X(14 downto 0));
-         if (delta_X(16 downto 14) = "111") then lod(14) <= '1'; end if;
+         delta_max := delta_X;
       end if;
-      
+
+      if (delta_max < 0) then
+         lod <= (others => '0');
+      else
+         lod <= unsigned(delta_max(14 downto 0));
+         if (delta_max(16 downto 14) = "111") then lod(14) <= '1'; end if;
+      end if;
    end process;
    
    -- LOD fraction

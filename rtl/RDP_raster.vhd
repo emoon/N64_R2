@@ -95,6 +95,7 @@ entity RDP_raster is
       pipeIn_Z                : out signed(21 downto 0) := (others => '0');
       pipeIn_dzPix            : out unsigned(15 downto 0) := (others => '0');
       pipeIn_copySize         : out unsigned(3 downto 0) := (others => '0');
+      pipeIn_copyFirst        : out std_logic := '0';
       
       -- synthesis translate_off
       pipeIn_cvg16            : out unsigned(15 downto 0) := (others => '0');
@@ -390,6 +391,8 @@ architecture arch of RDP_raster is
    
    signal calcCopySizeFlip : unsigned(11 downto 0);
    signal calcCopySize     : unsigned(11 downto 0);
+   signal line_copyFirst   : std_logic := '0';
+   signal TextureRAMDataShifted : std_logic_vector(63 downto 0);
    
    -- line loading
    type tloadState is 
@@ -1102,6 +1105,7 @@ begin
                
                when PREPARELINE =>
                   linestate <= DRAWLINE;
+                  line_copyFirst  <= '1';
                   pixel_Color_R   <= pixel_Color_R   + resize(xDiff * line_DrDx,32);  
                   pixel_Color_G   <= pixel_Color_G   + resize(xDiff * line_DgDx,32);  
                   pixel_Color_B   <= pixel_Color_B   + resize(xDiff * line_DbDx,32);  
@@ -1179,9 +1183,13 @@ begin
                   end if;
                   if (settings_colorImage.FB_size = SIZE_8BIT) then
                      pipeIn_copySize <= '0' & v_copyCnt;
+                  elsif (settings_poly.lft = '0' and v_copyPx <= 4) then
+                     pipeIn_copySize <= (v_copyCnt & '0') - 1;
                   else
                      pipeIn_copySize <= v_copyCnt & '0';
                   end if;
+                  pipeIn_copyFirst <= line_copyFirst;
+                  line_copyFirst   <= '0';
                   
                   if (settings_otherModes.cycleType = "01") then
                      linestate  <= DRAWLINESTEP2;
@@ -1644,18 +1652,21 @@ begin
    load_Ram3Addr <= load_tmemAddr0(10 downto 2) & "10";
 -- synthesis translate_on
    
+   TextureRAMDataShifted <= TextureRAMData_1                                                 when (load_MemAddr(2 downto 0) = "000") else
+                            TextureRAMData_1(55 downto  0) & TextureReqRAMData(63 downto 56) when (load_MemAddr(2 downto 0) = "001") else 
+                            TextureRAMData_1(47 downto  0) & TextureReqRAMData(63 downto 48) when (load_MemAddr(2 downto 0) = "010") else 
+                            TextureRAMData_1(39 downto  0) & TextureReqRAMData(63 downto 40) when (load_MemAddr(2 downto 0) = "011") else 
+                            TextureRAMData_1(31 downto  0) & TextureReqRAMData(63 downto 32) when (load_MemAddr(2 downto 0) = "100") else 
+                            TextureRAMData_1(23 downto  0) & TextureReqRAMData(63 downto 24) when (load_MemAddr(2 downto 0) = "101") else 
+                            TextureRAMData_1(15 downto  0) & TextureReqRAMData(63 downto 16) when (load_MemAddr(2 downto 0) = "110") else 
+                            TextureRAMData_1( 7 downto  0) & TextureReqRAMData(63 downto  8);
+
    TextureRAMDataMuxed <= TextureReqRAMData(63 downto 48) & TextureReqRAMData(63 downto 48) & TextureReqRAMData(63 downto 48) & TextureReqRAMData(63 downto 48) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "000") else
                           TextureReqRAMData(47 downto 32) & TextureReqRAMData(47 downto 32) & TextureReqRAMData(47 downto 32) & TextureReqRAMData(47 downto 32) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "010") else
                           TextureReqRAMData(31 downto 16) & TextureReqRAMData(31 downto 16) & TextureReqRAMData(31 downto 16) & TextureReqRAMData(31 downto 16) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "100") else
                           TextureReqRAMData(15 downto  0) & TextureReqRAMData(15 downto  0) & TextureReqRAMData(15 downto  0) & TextureReqRAMData(15 downto  0) when (memAdvance = 2 and load_MemAddr(2 downto 0) = "110") else
-                          TextureRAMData_1                                                 when (load_MemAddr(2 downto 0) = "000") else
-                          TextureRAMData_1(55 downto  0) & TextureReqRAMData(63 downto 56) when (load_MemAddr(2 downto 0) = "001") else 
-                          TextureRAMData_1(47 downto  0) & TextureReqRAMData(63 downto 48) when (load_MemAddr(2 downto 0) = "010") else 
-                          TextureRAMData_1(39 downto  0) & TextureReqRAMData(63 downto 40) when (load_MemAddr(2 downto 0) = "011") else 
-                          TextureRAMData_1(31 downto  0) & TextureReqRAMData(63 downto 32) when (load_MemAddr(2 downto 0) = "100") else 
-                          TextureRAMData_1(23 downto  0) & TextureReqRAMData(63 downto 24) when (load_MemAddr(2 downto 0) = "101") else 
-                          TextureRAMData_1(15 downto  0) & TextureReqRAMData(63 downto 16) when (load_MemAddr(2 downto 0) = "110") else 
-                          TextureRAMData_1( 7 downto  0) & TextureReqRAMData(63 downto  8);
+                          TextureRAMDataShifted(63 downto 48) & TextureRAMDataShifted(63 downto 48) & TextureRAMDataShifted(63 downto 48) & TextureRAMDataShifted(63 downto 48) when (settings_loadtype = LOADTYPE_TLUT) else
+                          TextureRAMDataShifted;
    
    load_Ram0Data <= TextureRAMDataMuxed(63 downto 56) & TextureRAMDataMuxed(47 downto 40) when (settings_tile.Tile_format = FORMAT_YUV) else 
                     TextureRAMDataMuxed(63 downto 48) when (load_T_corrected(0) = '0' or settings_textureImage.tex_size = SIZE_32BIT) else 
@@ -1754,7 +1765,7 @@ begin
                   
                   TextureRamAddr  <= load_Ram0Addr(9 downto 2);
                   
-                  if (settings_tile.Tile_format = FORMAT_YUV or (settings_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT)) then
+                  if (settings_tile.Tile_format = FORMAT_YUV or (settings_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT and settings_loadtype /= LOADTYPE_TLUT)) then
                      TextureRam0Data <= load_Ram2Data;
                      TextureRam1Data <= load_Ram0Data;
                      TextureRam2Data <= load_Ram2Data;
@@ -1821,7 +1832,7 @@ begin
                   
                   export_loadValue.x      <= (others => '0');
                   export_loadValue.y      <= (others => '0');
-                  if (settings_tile.Tile_format = FORMAT_YUV or (settings_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT)) then
+                  if (settings_tile.Tile_format = FORMAT_YUV or (settings_tile.Tile_format = FORMAT_RGBA and settings_textureImage.tex_size = SIZE_32BIT and settings_loadtype /= LOADTYPE_TLUT)) then
                      if (load_bit3flipped = '1') then
                         export_loadValue.addr   <= 22x"0" & load_Ram2Addr(9 downto 0);
                      else

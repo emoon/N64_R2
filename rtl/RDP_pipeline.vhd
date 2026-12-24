@@ -66,14 +66,13 @@ entity RDP_pipeline is
       pipeIn_Z                : in  signed(21 downto 0);
       pipeIn_dzPix            : in  unsigned(15 downto 0);
       pipeIn_copySize         : in  unsigned(3 downto 0);
+      pipeIn_copyFirst        : in  std_logic;
       
       pipe_tile               : out std_logic_vector(2 downto 0) := (others => '0');
       
       TextureReadEna          : out std_logic;
       TextureAddr             : out tTextureRamAddr;
       TextureRamData          : in  tTextureRamData;
-      PaletteAddr             : out tPaletteRamAddr;
-      PaletteRamData          : in  tPaletteRamData;
       
       FBAddr                  : out unsigned(10 downto 0);
       FBData                  : in  std_logic_vector(31 downto 0);
@@ -204,6 +203,7 @@ architecture arch of RDP_pipeline is
    signal stage_ditherC       : t_stage_u3O := (others => (others => '0'));
    signal stage_ditherA       : t_stage_u3 := (others => (others => '0'));
    signal stage_copySize      : t_stage_u4 := (others => (others => '0'));
+   signal stage_copyFirst     : t_stage_std := (others => '0');
       
    signal step2               : std_logic := '0';
    signal settings_tile0_1    : tsettings_tile := SETTINGSTILEINIT;
@@ -237,6 +237,7 @@ architecture arch of RDP_pipeline is
    signal ditherAlpha         : unsigned(2 downto 0);
 
    signal combine_color       : tcolor3_u8;
+   signal key_alpha           : unsigned(7 downto 0);
    signal combine_alpha       : unsigned(7 downto 0);
    signal combine_alpha2      : unsigned(7 downto 0);
    signal combine_alpha_save  : signed(9 downto 0);
@@ -421,6 +422,9 @@ begin
       if (stage_copySize(STAGE_PALETTE) <= 3) then copyBE(3) <= '0'; end if;
       if (stage_copySize(STAGE_PALETTE) <= 2) then copyBE(2) <= '0'; end if;
       if (stage_copySize(STAGE_PALETTE) <= 1) then copyBE(1) <= '0'; end if;
+      if (stage_copyFirst(STAGE_PALETTE) = '1' and settings_poly.lft = '0' and settings_colorImage.FB_size = SIZE_16BIT) then
+         copyBE(0) <= '0';
+      end if;
       if (settings_otherModes.alphaCompare = '1') then
          if (settings_colorImage.FB_size = SIZE_8BIT) then
             if (settings_otherModes.ditherAlpha = '1') then
@@ -534,6 +538,7 @@ begin
             stage_offX(STAGE_INPUT)       <= pipeIn_offX;
             stage_offY(STAGE_INPUT)       <= pipeIn_offY;
             stage_copySize(STAGE_INPUT)   <= pipeIn_copySize;
+            stage_copyFirst(STAGE_INPUT)  <= pipeIn_copyFirst;
             
             cvgCounter := (others => '0');
             for i in 0 to 7 loop
@@ -561,6 +566,7 @@ begin
             stage_offX(STAGE_PERSPCOR)     <= stage_offX(STAGE_INPUT);   
             stage_offY(STAGE_PERSPCOR)     <= stage_offY(STAGE_INPUT);       
             stage_copySize(STAGE_PERSPCOR) <= stage_copySize(STAGE_INPUT);         
+            stage_copyFirst(STAGE_PERSPCOR) <= stage_copyFirst(STAGE_INPUT);
             stage_cvgCount(STAGE_PERSPCOR) <= stage_cvgCount(STAGE_INPUT);
 
             -- synthesis translate_off
@@ -581,6 +587,7 @@ begin
             stage_offX(STAGE_LOD)     <= stage_offX(STAGE_PERSPCOR);   
             stage_offY(STAGE_LOD)     <= stage_offY(STAGE_PERSPCOR);       
             stage_copySize(STAGE_LOD) <= stage_copySize(STAGE_PERSPCOR);         
+            stage_copyFirst(STAGE_LOD) <= stage_copyFirst(STAGE_PERSPCOR);
             stage_cvgCount(STAGE_LOD) <= stage_cvgCount(STAGE_PERSPCOR);
 
             -- synthesis translate_off
@@ -607,6 +614,7 @@ begin
             stage_offX(STAGE_TEXCOORD)     <= stage_offX(STAGE_LOD);   
             stage_offY(STAGE_TEXCOORD)     <= stage_offY(STAGE_LOD);          
             stage_copySize(STAGE_TEXCOORD) <= stage_copySize(STAGE_LOD);         
+            stage_copyFirst(STAGE_TEXCOORD) <= stage_copyFirst(STAGE_LOD);
             stage_cvgCount(STAGE_TEXCOORD) <= stage_cvgCount(STAGE_LOD);
             stage_lod_Frac(STAGE_TEXCOORD) <= lod_frac;
             stage_FBcolor(STAGE_TEXCOORD)  <= FBcolor;
@@ -639,6 +647,7 @@ begin
             stage_offX(STAGE_TEXFETCH)     <= stage_offX(STAGE_TEXCOORD);   
             stage_offY(STAGE_TEXFETCH)     <= stage_offY(STAGE_TEXCOORD);          
             stage_copySize(STAGE_TEXFETCH) <= stage_copySize(STAGE_TEXCOORD);         
+            stage_copyFirst(STAGE_TEXFETCH) <= stage_copyFirst(STAGE_TEXCOORD);
             stage_cvgCount(STAGE_TEXFETCH) <= stage_cvgCount(STAGE_TEXCOORD);
             stage_lod_Frac(STAGE_TEXFETCH) <= stage_lod_Frac(STAGE_TEXCOORD);
             stage_FBcolor(STAGE_TEXFETCH)  <= stage_FBcolor(STAGE_TEXCOORD); 
@@ -676,6 +685,7 @@ begin
             stage_offX(STAGE_TEXREAD)     <= stage_offX(STAGE_TEXFETCH);   
             stage_offY(STAGE_TEXREAD)     <= stage_offY(STAGE_TEXFETCH);   
             stage_copySize(STAGE_TEXREAD) <= stage_copySize(STAGE_TEXFETCH);
+            stage_copyFirst(STAGE_TEXREAD) <= stage_copyFirst(STAGE_TEXFETCH);
             stage_cvgCount(STAGE_TEXREAD) <= stage_cvgCount(STAGE_TEXFETCH);
             stage_lod_Frac(STAGE_TEXREAD) <= stage_lod_Frac(STAGE_TEXFETCH);
             stage_FBcolor(STAGE_TEXREAD)  <= stage_FBcolor(STAGE_TEXFETCH);
@@ -718,6 +728,7 @@ begin
             stage_offX(STAGE_PALETTE)     <= stage_offX(STAGE_TEXREAD);   
             stage_offY(STAGE_PALETTE)     <= stage_offY(STAGE_TEXREAD);   
             stage_copySize(STAGE_PALETTE) <= stage_copySize(STAGE_TEXREAD);
+            stage_copyFirst(STAGE_PALETTE) <= stage_copyFirst(STAGE_TEXREAD);
             stage_cvgCount(STAGE_PALETTE) <= stage_cvgCount(STAGE_TEXREAD);
             stage_lod_Frac(STAGE_PALETTE) <= stage_lod_Frac(STAGE_TEXREAD);
             stage_cvgFB(STAGE_PALETTE)    <= stage_cvgFB(STAGE_TEXREAD); 
@@ -1514,8 +1525,6 @@ begin
       
       tex_addr             => TextureAddr,
       tex_data_in          => TextureRamData,      
-      PaletteAddr          => PaletteAddr,
-      PaletteRamData       => PaletteRamData,
       
       -- synthesis translate_off
       export_TextureAddr   => export_TextureAddr,
@@ -1582,12 +1591,13 @@ begin
       tex2_alpha              => texture2_alpha,
       lod_frac                => stage_lod_Frac(STAGE_TEXSELECT),
       combine_alpha           => combine_alpha_save,
-      random2                 => lfsr(1 downto 0),
+      random3                 => lfsr(2 downto 0),
        
       -- synthesis translate_off
       export_Comb_R_All       => export_Comb_R_All,
       -- synthesis translate_on
      
+      key_alpha               => key_alpha,
       combine_color           => combine_color
    );
    
@@ -1613,6 +1623,7 @@ begin
       cvgCount                => stage_cvgCount(STAGE_TEXSELECT),
       cvgFB                   => stage_cvgFB(STAGE_TEXSELECT),
       ditherAlpha             => ditherAlpha,
+      key_alpha               => key_alpha,
                               
       cvg_overflow            => cvg_overflow,
       combine_alpha           => combine_alpha,

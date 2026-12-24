@@ -62,26 +62,21 @@ architecture arch of RDP_TexSingle is
    signal tex_color_s2              : tcolor3_u8 := (others => (others => '0'));
    signal tex_alpha_s2              : unsigned(7 downto 0) := (others => '0');
    
-   signal YUV_MUL_R                 : signed(18 downto 0);
-   signal YUV_MUL_G                 : signed(18 downto 0);
-   signal YUV_MUL_B                 : signed(18 downto 0);
-   signal tex_Y_1                   : unsigned(7 downto 0);
-   
-   -- YUV calc
-   signal YUV_K0                    : signed(9 downto 0);
-   signal YUV_K1                    : signed(9 downto 0);
-   signal YUV_K2                    : signed(9 downto 0);
-   signal YUV_K3                    : signed(9 downto 0);
-   signal YUV_ADD80_R               : signed(18 downto 0);
-   signal YUV_ADD80_G               : signed(18 downto 0);
-   signal YUV_ADD80_B               : signed(18 downto 0);    
-   signal YUV_ADDY_R                : signed(8 downto 0);
-   signal YUV_ADDY_G                : signed(8 downto 0);
-   signal YUV_ADDY_B                : signed(8 downto 0);   
-   
-   signal YUV_ADDY_R_next           : signed(8 downto 0) := (others => '0');
-   signal YUV_ADDY_G_next           : signed(8 downto 0) := (others => '0');
-   signal YUV_ADDY_B_next           : signed(8 downto 0) := (others => '0');
+   signal pal_r                     : unsigned(7 downto 0);
+   signal pal_g                     : unsigned(7 downto 0);
+   signal pal_b                     : unsigned(7 downto 0);
+   signal pal_a                     : unsigned(7 downto 0);
+
+   signal yuv_u_in                  : signed(8 downto 0);
+   signal yuv_v_in                  : signed(8 downto 0);
+   signal yuv_mul_comb              : tcolor3_s19;
+   signal yuv_mul_reg               : tcolor3_s19 := (others => (others => '0'));
+   signal tex_Y_1                   : unsigned(7 downto 0) := (others => '0');
+
+   signal yuv_mul_sel               : tcolor3_s19;
+   signal yuv_y_sel                 : unsigned(7 downto 0);
+   signal YUV_ADDY                  : tcolor3_u9;
+   signal YUV_ADDY_next             : tcolor3_u9 := (others => (others => '0'));
    signal YUV_ADDY_A_next           : unsigned(7 downto 0) := (others => '0');
       
    -- synthesis translate_off 
@@ -338,21 +333,27 @@ begin
             
    end process;
    
-   tex_U <= '0' & signed(tex_color_s1(0)) when (settings_otherModes.convertOne = '1' and step2 = '1') else
-            not tex_color_read(0)(7) & not tex_color_read(0)(7) & signed(tex_color_read(0)(6 downto 0)) when (settings_tile_1.Tile_format = FORMAT_YUV) else 
+   tex_U <= not tex_color_read(0)(7) & not tex_color_read(0)(7) & signed(tex_color_read(0)(6 downto 0)) when (settings_tile_1.Tile_format = FORMAT_YUV) else 
             '0' & signed(tex_color_read(0));
    
-   tex_V <= '0' & signed(tex_color_s1(1)) when (settings_otherModes.convertOne = '1' and step2 = '1') else
-            not tex_color_read(1)(7) & not tex_color_read(1)(7) & signed(tex_color_read(1)(6 downto 0)) when (settings_tile_1.Tile_format = FORMAT_YUV) else 
+   tex_V <= not tex_color_read(1)(7) & not tex_color_read(1)(7) & signed(tex_color_read(1)(6 downto 0)) when (settings_tile_1.Tile_format = FORMAT_YUV) else 
             '0' & signed(tex_color_read(1));
    
-   tex_Y <= tex_color_s1(2) when (settings_otherModes.convertOne = '1' and step2 = '1') else
-            tex_color_read(2);
+   tex_Y <= tex_color_read(2);
    
-   YUV_K0 <= settings_Convert.K0 & '1';
-   YUV_K1 <= settings_Convert.K1 & '1';
-   YUV_K2 <= settings_Convert.K2 & '1';
-   YUV_K3 <= settings_Convert.K3 & '1';
+   pal_r <= palette16(15 downto 8) when (settings_otherModes.tlutType = '1') else
+            palette16(15 downto 11) & palette16(15 downto 13);
+   pal_g <= palette16(15 downto 8) when (settings_otherModes.tlutType = '1') else
+            palette16(10 downto  6) & palette16(10 downto  8);
+   pal_b <= palette16(15 downto 8) when (settings_otherModes.tlutType = '1') else
+            palette16( 5 downto  1) & palette16( 5 downto  3);
+   pal_a <= palette16(7 downto 0)  when (settings_otherModes.tlutType = '1') else
+            x"FF"                  when (palette16(0) = '1') else
+            x"00";
+
+   yuv_u_in     <= ('0' & signed(pal_r)) when (settings_otherModes.enTlut = '1') else tex_U;
+   yuv_v_in     <= ('0' & signed(pal_g)) when (settings_otherModes.enTlut = '1') else tex_V;
+   yuv_mul_comb <= yuv_mul(yuv_u_in, yuv_v_in, settings_Convert);
    
    process (clk1x)
    begin
@@ -392,23 +393,17 @@ begin
          
          if (hasYUV = '1') then
             if (trigger = '1' or step2 = '1') then      
-               YUV_MUL_R <= tex_V * YUV_K0;
-               YUV_MUL_G <= (tex_V * YUV_K2) + (tex_U * YUV_K1);
-               YUV_MUL_B <= tex_U * YUV_K3;
-               tex_Y_1   <= tex_Y;
+               yuv_mul_reg <= yuv_mul_comb;
+               tex_Y_1     <= tex_Y;
             end if;
          end if;
          
       end if;
    end process;
    
-   YUV_ADD80_R <= YUV_MUL_R + 16x"0080";
-   YUV_ADD80_G <= YUV_MUL_G + 16x"0080";
-   YUV_ADD80_B <= YUV_MUL_B + 16x"0080";
-   
-   YUV_ADDY_R <= YUV_ADD80_R(16 downto 8) + ('0' & signed(tex_Y_1));
-   YUV_ADDY_G <= YUV_ADD80_G(16 downto 8) + ('0' & signed(tex_Y_1));
-   YUV_ADDY_B <= YUV_ADD80_B(16 downto 8) + ('0' & signed(tex_Y_1));
+   yuv_mul_sel <= yuv_mul_comb when (settings_otherModes.enTlut = '1') else yuv_mul_reg;
+   yuv_y_sel   <= pal_b        when (settings_otherModes.enTlut = '1') else tex_Y_1;
+   YUV_ADDY    <= yuv_finish(yuv_mul_sel, yuv_y_sel);
    
    process (clk1x)
    begin
@@ -416,9 +411,7 @@ begin
          
          if (hasYUV = '1') then
             if (trigger = '1' or step2 = '1') then      
-               YUV_ADDY_R_next <= YUV_ADDY_R;
-               YUV_ADDY_G_next <= YUV_ADDY_G;
-               YUV_ADDY_B_next <= YUV_ADDY_B;
+               YUV_ADDY_next   <= YUV_ADDY;
                YUV_ADDY_A_next <= tex_Y_1;
             end if;
          end if;
@@ -446,52 +439,36 @@ begin
       end if;
       -- synthesis translate_on
 
-      if (hasYUV = '1' and settings_otherModes.cycleType(1) = '0' and (settings_otherModes.biLerp0 = '0' or (settings_otherModes.convertOne = '1' and step2 = '1'))) then
-         if (settings_otherModes.cycleType(0) = '1' and settings_otherModes.convertOne = '0') then
-            tex_color(0) <= unsigned(YUV_ADDY_R_next);
-            tex_color(1) <= unsigned(YUV_ADDY_G_next);
-            tex_color(2) <= unsigned(YUV_ADDY_B_next);
+      if (hasYUV = '1' and settings_otherModes.cycleType(1) = '0' and
+          ((step2 = '0' and settings_otherModes.biLerp0 = '0') or
+           (step2 = '1' and settings_otherModes.biLerp1 = '0' and settings_otherModes.convertOne = '0'))) then
+         if (mode2 = '1' and settings_otherModes.enTlut = '0') then
+            tex_color(0) <= YUV_ADDY_next(0);
+            tex_color(1) <= YUV_ADDY_next(1);
+            tex_color(2) <= YUV_ADDY_next(2);
             tex_color(3) <= '0' & YUV_ADDY_A_next;
          else
-            tex_color(0) <= unsigned(YUV_ADDY_R);
-            tex_color(1) <= unsigned(YUV_ADDY_G);
-            tex_color(2) <= unsigned(YUV_ADDY_B);
-            tex_color(3) <= '0' & tex_Y_1;
+            tex_color(0) <= YUV_ADDY(0);
+            tex_color(1) <= YUV_ADDY(1);
+            tex_color(2) <= YUV_ADDY(2);
+            tex_color(3) <= '0' & yuv_y_sel;
          end if;
       elsif (settings_otherModes.enTlut = '1') then
-         if (settings_otherModes.tlutType = '1') then
-            tex_color(0) <= '0' & palette16(15 downto 8);
-            tex_color(1) <= '0' & palette16(15 downto 8);
-            tex_color(2) <= '0' & palette16(15 downto 8);
-            tex_color(3) <= '0' & palette16(7 downto 0);
-            -- synthesis translate_off
-            export_TexFt_data(23 downto 16) <= palette16(15 downto 8);
-            export_TexFt_data(15 downto  8) <= palette16(15 downto 8);
-            export_TexFt_data( 7 downto  0) <= palette16(15 downto 8);
-            export_TexFt_data(31 downto 24) <= palette16(7 downto 0);
-            if (settings_tile_1.Tile_size = SIZE_4BIT or settings_tile_1.Tile_size = SIZE_8BIT) then
-               export_TexFt_db3(31 downto 8)   <= x"00" & palette16;
-            else
-               export_TexFt_db3(31 downto 16)  <= palette16;
-            end if;
-            -- synthesis translate_on
+         tex_color(0) <= '0' & pal_r;
+         tex_color(1) <= '0' & pal_g;
+         tex_color(2) <= '0' & pal_b;
+         tex_color(3) <= '0' & pal_a;
+         -- synthesis translate_off
+         export_TexFt_data(23 downto 16) <= pal_r;
+         export_TexFt_data(15 downto  8) <= pal_g;
+         export_TexFt_data( 7 downto  0) <= pal_b;
+         export_TexFt_data(31 downto 24) <= pal_a;
+         if (settings_tile_1.Tile_size = SIZE_4BIT or settings_tile_1.Tile_size = SIZE_8BIT) then
+            export_TexFt_db3(31 downto 8)   <= x"00" & palette16;
          else
-            tex_color(0) <= '0' & palette16(15 downto 11) & palette16(15 downto 13);
-            tex_color(1) <= '0' & palette16(10 downto  6) & palette16(10 downto  8);
-            tex_color(2) <= '0' & palette16( 5 downto  1) & palette16( 5 downto  3);
-            if (palette16(0) = '1') then tex_color(3) <= 9x"FF"; else tex_color(3) <= (others => '0'); end if;
-            -- synthesis translate_off
-            export_TexFt_data(23 downto 16) <= palette16(15 downto 11) & palette16(15 downto 13);
-            export_TexFt_data(15 downto  8) <= palette16(10 downto  6) & palette16(10 downto  8);
-            export_TexFt_data( 7 downto  0) <= palette16( 5 downto  1) & palette16( 5 downto  3);
-            if (palette16(0) = '1') then export_TexFt_data(31 downto 24) <= (others => '1'); else export_TexFt_data(31 downto 24) <= (others => '0'); end if;
-            if (settings_tile_1.Tile_size = SIZE_4BIT or settings_tile_1.Tile_size = SIZE_8BIT) then
-               export_TexFt_db3(31 downto 8)   <= x"00" & palette16;
-            else
-               export_TexFt_db3(31 downto 16)  <= palette16;
-            end if;
-            -- synthesis translate_on
+            export_TexFt_db3(31 downto 16)  <= palette16;
          end if;
+         -- synthesis translate_on
       else
          tex_color(0) <= '0' & tex_color_save(0);
          tex_color(1) <= '0' & tex_color_save(1);

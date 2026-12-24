@@ -266,8 +266,6 @@ architecture arch of RDP is
    signal TextureReadData           : tTextureRamData;
    signal TextureReadAddr           : tTextureRamAddr;    
    signal TextureReadEna            : std_logic;   
-   signal PaletteReadData           : tPaletteRamData;
-   signal PaletteReadAddr           : tPaletteRamAddr;    
    
    -- Fill line
    signal stall_raster              : std_logic := '0';
@@ -310,6 +308,7 @@ architecture arch of RDP is
    signal pipeIn_Z                  : signed(21 downto 0);
    signal pipeIn_dzPix              : unsigned(15 downto 0);
    signal pipeIn_copySize           : unsigned(3 downto 0);
+   signal pipeIn_copyFirst          : std_logic;
    
    signal writePixel                : std_logic;
    signal writePixelAddr            : unsigned(25 downto 0);
@@ -1061,6 +1060,7 @@ begin
       pipeIn_Z                => pipeIn_Z,
       pipeIn_dzPix            => pipeIn_dzPix,
       pipeIn_copySize         => pipeIn_copySize,
+      pipeIn_copyFirst        => pipeIn_copyFirst,
 
       -- synthesis translate_off
       pipeIn_cvg16            => pipeIn_cvg16, 
@@ -1104,32 +1104,6 @@ begin
          rdclken     => TextureReadEna,
          rdaddress   => TextureReadAddr(i),
          q           => TextureReadData(i)
-      );
-      
-   end generate;
-   
-   PaletteReadData(0) <= TextureReadData(4);
-   
-   gPaletteRam: for i in 1 to 3 generate
-   begin
-   
-      iPaletteRam: entity mem.ram_sdp
-      generic map 
-      ( 
-         addr_width  => 8,
-         data_width  => 16
-      )
-      port map
-      (
-         wrclock     => clk1x,
-         wraddress   => std_logic_vector(TextureRamAddr),
-         data        => TextureRamDataIn(4),
-         wren        => TextureRamWE(4),
-         
-         rdclock     => clk1x,
-         rdclken     => TextureReadEna,
-         rdaddress   => PaletteReadAddr(i),
-         q           => PaletteReadData(i)
       );
       
    end generate;
@@ -1298,14 +1272,13 @@ begin
       pipeIn_Z                => pipeIn_Z,
       pipeIn_dzPix            => pipeIn_dzPix,
       pipeIn_copySize         => pipeIn_copySize,
+      pipeIn_copyFirst        => pipeIn_copyFirst,
       
       pipe_tile               => tile_pipe,
 
       TextureReadEna          => TextureReadEna,
       TextureAddr             => TextureReadAddr,
       TextureRamData          => TextureReadData,
-      PaletteAddr             => PaletteReadAddr,
-      PaletteRamData          => PaletteReadData,
       
       FBAddr                  => FBReadAddr,
       FBData                  => FBReadData,

@@ -15,13 +15,17 @@ architecture sim of tb_rdp_combine_color is
    constant SUB1_COMBINED : unsigned(3 downto 0) := to_unsigned(0, 4);
    constant SUB1_PRIM     : unsigned(3 downto 0) := to_unsigned(3, 4);
    constant SUB1_ONE      : unsigned(3 downto 0) := to_unsigned(6, 4);
+   constant SUB1_NOISE    : unsigned(3 downto 0) := to_unsigned(7, 4);
    constant SUB1_ZERO     : unsigned(3 downto 0) := to_unsigned(8, 4);
 
    constant SUB2_PRIM     : unsigned(3 downto 0) := to_unsigned(3, 4);
+   constant SUB2_CENTER   : unsigned(3 downto 0) := to_unsigned(6, 4);
    constant SUB2_K4       : unsigned(3 downto 0) := to_unsigned(7, 4);
    constant SUB2_ZERO     : unsigned(3 downto 0) := to_unsigned(8, 4);
 
+   constant MUL_PRIM      : unsigned(4 downto 0) := to_unsigned(3, 5);
    constant MUL_ENV       : unsigned(4 downto 0) := to_unsigned(5, 5);
+   constant MUL_SCALE     : unsigned(4 downto 0) := to_unsigned(6, 5);
    constant MUL_PRIM_A    : unsigned(4 downto 0) := to_unsigned(10, 5);
    constant MUL_K5        : unsigned(4 downto 0) := to_unsigned(15, 5);
 
@@ -49,9 +53,10 @@ architecture sim of tb_rdp_combine_color is
    signal tex2_alpha           : unsigned(7 downto 0) := (others => '0');
    signal lod_frac             : unsigned(8 downto 0) := (others => '0');
    signal combine_alpha        : signed(9 downto 0) := (others => '0');
-   signal random2              : unsigned(1 downto 0) := (others => '0');
+   signal random3              : unsigned(2 downto 0) := (others => '0');
 
    signal export_Comb_R_All    : unsigned(63 downto 0);
+   signal key_alpha            : unsigned(7 downto 0);
    signal combine_color        : tcolor3_u8;
 begin
 
@@ -75,8 +80,9 @@ begin
          tex2_alpha           => tex2_alpha,
          lod_frac             => lod_frac,
          combine_alpha        => combine_alpha,
-         random2              => random2,
+         random3              => random3,
          export_Comb_R_All    => export_Comb_R_All,
+         key_alpha            => key_alpha,
          combine_color        => combine_color
       );
 
@@ -153,6 +159,21 @@ begin
                    ", got 0x" & to_hstring(combine_color(2))
             severity error;
       end procedure;
+
+      procedure check_key_alpha(
+         label_str   : string;
+         r, g, b, ex : natural
+      ) is
+      begin
+         set_rgb(settings_primcolor, r, g, b, 16#FF#);
+         wait for 1 ns;
+         assert key_alpha = to_unsigned(ex, 8)
+            report label_str & ": expected 0x" & to_hstring(to_unsigned(ex, 8)) &
+                   ", got 0x" & to_hstring(key_alpha)
+            severity error;
+      end procedure;
+
+      variable noise_exp : natural;
    begin
       -- 1. Negative K4 in [-128, -1] (K4(8 downto 7) = "11") must sign-extend.
       -- (prim - (-64)) * 128 / 256 = (100+64)/2 = 82, (20+64)/2 = 42, (0+64)/2 = 32
@@ -251,6 +272,43 @@ begin
 
       step2 <= '0';
       check_rgb("two_cycle_k4_feedback", 80, 70, 60);
+
+      -- 11. 3-bit NOISE levels (0..7) with 9-bit combiner sign-extension for levels 6 (-96) and 7 (-32).
+      -- (NOISE - 0) * PRIM(0x80) + ENV(0x40) maps levels 0..7 to 0x50..0xF0, 0x10, 0x30.
+      set_mode1(SUB1_NOISE, SUB2_ZERO, MUL_PRIM, ADD_ENV);
+      set_rgb(settings_primcolor, 16#80#, 16#80#, 16#80#, 16#FF#);
+      set_env(settings_envcolor, 16#40#, 16#40#, 16#40#);
+      for n in 0 to 7 loop
+         random3   <= to_unsigned(n, 3);
+         noise_exp := (16#50# + n * 16#20#) mod 256;
+         check_rgb("noise_level_" & integer'image(n), noise_exp, noise_exp, noise_exp);
+      end loop;
+
+      -- 12. Chroma Key key_alpha computation: min_c(clamp((width_c << 4) - abs((PRIM - center) * scale + 0x80), 0, 255)).
+      set_mode1(SUB1_PRIM, SUB2_CENTER, MUL_SCALE, ADD_ZERO);
+      settings_KEYRGB.center_R <= to_unsigned(16#80#, 8);
+      settings_KEYRGB.center_G <= to_unsigned(16#80#, 8);
+      settings_KEYRGB.center_B <= to_unsigned(16#80#, 8);
+      settings_KEYRGB.scale_R  <= to_unsigned(16#10#, 8);
+      settings_KEYRGB.scale_G  <= to_unsigned(16#10#, 8);
+      settings_KEYRGB.scale_B  <= to_unsigned(16#10#, 8);
+      settings_KEYRGB.width_R  <= to_unsigned(16#016#, 12);
+      settings_KEYRGB.width_G  <= to_unsigned(16#016#, 12);
+      settings_KEYRGB.width_B  <= to_unsigned(16#016#, 12);
+
+      -- Exact center (diff=0) -> 352 - 128 = 224 (0xE0)
+      check_key_alpha("chroma_key center", 16#80#, 16#80#, 16#80#, 16#E0#);
+      -- Positive distance on R (diff=+6) -> 352 - (96 + 128) = 128 (0x80)
+      check_key_alpha("chroma_key pos_diff", 16#86#, 16#80#, 16#80#, 16#80#);
+      -- Negative distance on G (diff=-20) -> 352 - abs(-20*16 + 128) = 160 (0xA0)
+      check_key_alpha("chroma_key neg_diff_min_G", 16#80#, 16#6C#, 16#82#, 16#A0#);
+      -- Large distance on B (diff=+64) -> clamped to 0x00
+      check_key_alpha("chroma_key clamp_zero", 16#80#, 16#80#, 16#C0#, 16#00#);
+      -- Large width (0x100 << 4 = 4096) clamps to 0xFF
+      settings_KEYRGB.width_R <= to_unsigned(16#100#, 12);
+      settings_KEYRGB.width_G <= to_unsigned(16#100#, 12);
+      settings_KEYRGB.width_B <= to_unsigned(16#100#, 12);
+      check_key_alpha("chroma_key clamp_255", 16#80#, 16#80#, 16#80#, 16#FF#);
 
       report "tb_rdp_combine_color PASSED";
       wait;

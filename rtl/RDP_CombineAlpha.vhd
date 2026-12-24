@@ -27,6 +27,7 @@ entity RDP_CombineAlpha is
       cvgCount                : in  unsigned(3 downto 0);
       cvgFB                   : in  unsigned(2 downto 0);
       ditherAlpha             : in  unsigned(2 downto 0);
+      key_alpha               : in  unsigned(7 downto 0);
 
       cvg_overflow            : out std_logic;
       combine_alpha           : out unsigned(7 downto 0) := (others => '0');
@@ -63,6 +64,7 @@ architecture arch of RDP_CombineAlpha is
    signal combiner_result2   : unsigned(8 downto 0) := (others => '0');
    signal cvgCount2          : unsigned(3 downto 0) := (others => '0');
    signal ditherAlpha2       : unsigned(2 downto 0) := (others => '0');
+   signal key_alpha2         : unsigned(7 downto 0) := (others => '0');
 
 begin 
 
@@ -167,7 +169,7 @@ begin
             if (settings_otherModes.key = '0') then
                calc_alpha := combiner_result + to_integer(ditherAlpha);
             else
-               error_combineAlpha <= '1'; -- todo: key alpha mode
+               calc_alpha := '0' & key_alpha;
             end if;
          else
             if (settings_otherModes.cvgTimesAlpha = '1') then
@@ -191,6 +193,7 @@ begin
             combiner_result2 <= combiner_result;
             cvgCount2        <= cvgCount;
             ditherAlpha2     <= ditherAlpha;
+            key_alpha2       <= key_alpha;
          end if;
          
          calc_alpha2 := combiner_result2;
@@ -199,7 +202,7 @@ begin
             if (settings_otherModes.key = '0') then
                calc_alpha2 := combiner_result2 + to_integer(ditherAlpha2);
             else
-               error_combineAlpha <= '1'; -- todo: key alpha mode
+               calc_alpha2 := '0' & key_alpha2;
             end if;
          else
             if (settings_otherModes.cvgTimesAlpha = '1') then
