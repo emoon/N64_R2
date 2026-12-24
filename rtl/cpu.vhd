@@ -352,6 +352,8 @@ architecture arch of cpu is
    signal fetch_is_cached              : std_logic := '0';
    signal fetch_pending                : std_logic := '0';
    signal stage1_fetch_miss            : std_logic;
+   signal stage3_mem_phys              : unsigned(31 downto 0);
+   signal stage3_mem_rdram             : std_logic;
    signal stage3_data_cached           : std_logic;
    signal stage3_cached_store          : std_logic;
    signal stage3_mem_priority          : std_logic;
@@ -2768,9 +2770,18 @@ begin
    end process;
    
    
+   -- Only physical RDRAM (< 0x03F00000) goes through DDR3Mux/rdram_request;
+   -- peripheral/WAITBUS addresses bypass D-cache so loads read mem_dataRead.
+   stage3_mem_phys <= TLB_dataAddrOutFound     when (EXETLBDataAccess = '1') else
+                      calcMemAddr(31 downto 0) when (region_full32 = '1') else
+                      "000" & calcMemAddr(28 downto 0);
+
+   stage3_mem_rdram <= '1' when (stage3_mem_phys < 16#03F00000#) else '0';
+
    stage3_data_cached <= '1' when (DATACACHEON_intern = '1' and
-                                   ((EXETLBDataAccess = '1' and DATACACHETLBON_intern = '1' and (TLB_dataUseCacheFound = '1' or TLB_dataStall = '1')) or
-                                    (EXETLBDataAccess = '0' and region_cached = '1'))) else '0';
+                                   ((EXETLBDataAccess = '1' and DATACACHETLBON_intern = '1' and
+                                     ((TLB_dataUseCacheFound = '1' and stage3_mem_rdram = '1') or TLB_dataStall = '1')) or
+                                    (EXETLBDataAccess = '0' and region_cached = '1' and stage3_mem_rdram = '1'))) else '0';
 
    stage3_cached_store <= '1' when (stage3_data_cached = '1' and
                                     (decodeMemWriteEnable = '1' or (decodeMemWriteLL = '1' and llBit = '1'))) else '0';
@@ -2896,7 +2907,7 @@ begin
                   executeDCacheEnable   <= '0';
                   executeSetLL          <= '0';
                end if;
-               if (TLB_dataUseCacheLookup = '1' and DATACACHEON_intern = '1') then
+               if (TLB_dataUseCacheLookup = '1' and DATACACHEON_intern = '1' and TLB_dataAddrOutLookup < 16#03F00000#) then
                   executeMemUseCache <= DATACACHETLBON_intern;
                else
                   executeMemUseCache <= '0';
@@ -2921,13 +2932,7 @@ begin
 
                executeLLfromTLB        <= EXETLBDataAccess;
                executeICacheIndex      <= calcMemAddr(13 downto 5);
-               if (EXETLBDataAccess = '1') then
-                  executeMemAddress <= TLB_dataAddrOutFound;
-               elsif (region_full32 = '1') then
-                  executeMemAddress <= calcMemAddr(31 downto 0);
-               else
-                  executeMemAddress <= "000" & calcMemAddr(28 downto 0);
-               end if;
+               executeMemAddress       <= stage3_mem_phys;
                
                -- VR4300i MTC0 transfers the full 64-bit GPR without 32-bit sign-extension
                executeCOP0WriteValue   <= value2;
@@ -3008,16 +3013,7 @@ begin
                         llBit <= '1';
                      end if;
 
-                     executeMemUseCache <= '0';
-                     if (EXETLBDataAccess = '1') then
-                        if (TLB_dataUseCacheFound = '1' and DATACACHEON_intern = '1') then
-                           executeMemUseCache <= DATACACHETLBON_intern;
-                        end if;
-                     else
-                        if (region_cached = '1' and DATACACHEON_intern = '1') then
-                           executeMemUseCache <= '1';
-                        end if;
-                     end if;
+                     executeMemUseCache <= stage3_data_cached and (not TLB_dataStall);
 
                      executeICacheEnable           <= decodeCacheEnable and (not EXEExceptionMem);
                      executeDCacheEnable           <= decodeCacheEnable and (not EXEExceptionMem);
