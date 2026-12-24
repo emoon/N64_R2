@@ -52,6 +52,7 @@ entity SDRamMux is
    port 
    (
       clk1x                : in  std_logic;
+      reset                : in  std_logic := '0';
       ss_reset             : in  std_logic;
                            
       error                : out std_logic;
@@ -142,7 +143,7 @@ architecture arch of SDRamMux is
 
 begin 
 
-   isIdle <= '1' when (state = IDLE) else '0';
+   isIdle <= '1' when (state = IDLE and reset = '0' and ss_reset = '0' and ss_reset_latched = '0') else '0';
    debug  <= std_logic_vector(to_unsigned(tstate'pos(state), 3)) & std_logic_vector(retries);
 
    sdramMux_dataRead <= sdram_dataRead;
@@ -165,178 +166,197 @@ begin
       variable activeIndex   : integer range 0 to SDRAMMUXCOUNT - 1;
    begin
       if rising_edge(clk1x) then
-      
-         error             <= '0';
-         sdram_ena         <= '0';
-         rdpfifo_rd        <= '0';
-         rdpfifoZ_rd       <= '0';
-         romcopyfifo_wr    <= '0';
-         romcopyfifo_rd    <= '0';
-         sdramMux_granted  <= (others => '0');
+         if (reset = '1') then
+            state            <= IDLE;
+            retry_wait       <= 0;
+            retries          <= (others => '0');
+            timeoutCount     <= (others => '0');
+            req_latched      <= (others => '0');
+            lastIndex        <= 0;
+            remain           <= (others => '0');
+            ss_reset_latched <= '0';
+            resetAddr9       <= (others => '0');
+            rdpfifo_rd       <= '0';
+            rdpfifoZ_rd      <= '0';
+            romcopy_busy     <= '0';
+            romcopy_next     <= '0';
+            romcopyfifo_wr   <= '0';
+            romcopyfifo_rd   <= '0';
+            error            <= '0';
+            sdram_ena        <= '0';
+            sdramMux_granted <= (others => '0');
+         else
+            error             <= '0';
+            sdram_ena         <= '0';
+            rdpfifo_rd        <= '0';
+            rdpfifoZ_rd       <= '0';
+            romcopyfifo_wr    <= '0';
+            romcopyfifo_rd    <= '0';
+            sdramMux_granted  <= (others => '0');
 
-         -- request handling
-         activeRequest := '0';
-         for i in 0 to SDRAMMUXCOUNT - 1 loop
-            if (sdramMux_request(i) = '1') then
-               req_latched(i) <= '1';
-            end if;
-            
-            if (sdramMux_request(i) = '1' or req_latched(i) = '1') then
-               activeRequest := '1';
-               activeIndex   := i;
-            end if;
-            
-         end loop;
-         
-         if (ss_reset = '1') then
-            ss_reset_latched <= '1';
-         end if;
+            -- request handling
+            activeRequest := '0';
+            for i in 0 to SDRAMMUXCOUNT - 1 loop
+               if (sdramMux_request(i) = '1') then
+                  req_latched(i) <= '1';
+               end if;
 
-         -- main statemachine
-         case (state) is
-            when IDLE =>
-               
-               lastIndex    <= activeIndex;
-               timeoutCount <= (others => '0');
-               
-               if (romcopy_active = '1') then
-               
-                  state     <= ROMCOPY;
-                  sdram_Adr <= 27x"1000000";
-                  sdram_rnw <= '0';
-                  sdram_be  <= x"F";  
-               
-               elsif (ss_reset_latched = '1') then
-            
-                  state            <= RESETBIT9;
-                  if (FASTSIM = '1') then
-                     resetAddr9 <= 18x"3F000";
-                  end if;
-            
-               elsif (activeRequest = '1') then
-               
-                  req_latched(activeIndex) <= '0';
-                  sdram_dataWrite          <= sdramMux_dataWrite(activeIndex);
-                  sdram_be                 <= sdramMux_writeMask(activeIndex);
-                  sdram_Adr                <= std_logic_vector(sdramMux_address(activeIndex));
-                  
-                  remain                   <= sdramMux_burstcount(activeIndex);
-   
-                  if (sdramMux_rnw(activeIndex) = '1') then
-                     state                         <= WAITREAD;
-                     sdram_ena                     <= '1';
-                     sdram_rnw                     <= '1';
-                     sdramMux_granted(activeIndex) <= '1';
-                  else
-                     state                         <= WAITWRITE;
-                     sdram_ena                     <= '1';
-                     sdram_rnw                     <= '0';
-                  end if;
-                  
-               elsif (rdp9fifo_empty = '0') then
-                  
-                  state             <= WAITFIFOWRITE;
-                  rdpfifo_rd        <= '1';
-                  sdram_ena         <= '1';
-                  sdram_rnw         <= '0';
-                  sdram_dataWrite   <= rdpfifo_Dout(31 downto 0);      
-                  sdram_be          <= rdpfifo_Dout(53 downto 50);       
-                  sdram_Adr         <= 7x"0" & rdpfifo_Dout(49 downto 32) & "00";               
-                  
-               elsif (rdp9fifoZ_empty = '0') then
-                  
-                  state             <= WAITFIFOWRITE;
-                  rdpfifoZ_rd       <= '1';
-                  sdram_ena         <= '1';
-                  sdram_rnw         <= '0';
-                  sdram_dataWrite   <= rdpfifoZ_Dout(31 downto 0);      
-                  sdram_be          <= x"F";       
-                  sdram_Adr         <= 7x"0" & rdpfifoZ_Dout(49 downto 32) & "00";
-               
-               end if;   
-                  
-            when WAITWRITE | WAITFIFOWRITE =>
-               timeoutCount <= timeoutCount + 1;
-               if (timeoutCount(timeoutCount'high) = '1') then
-                  error <= '1';
+               if (sdramMux_request(i) = '1' or req_latched(i) = '1') then
+                  activeRequest := '1';
+                  activeIndex   := i;
                end if;
-               if (sdram_done = '1') then
-                  state <= IDLE;
-               end if;
-                  
-            when WAITREAD =>
-               timeoutCount <= timeoutCount + 1;
-               if (timeoutCount(timeoutCount'high) = '1') then
-                  error <= '1';
-               end if;
-               
-               if (sdram_done = '1') then
-                  remain <= remain - 1;
-                  if (remain <= 1) then
-                     state  <= IDLE;  
-                  end if;
-               end if;
-                  
-               if (sdram_reqprocessed = '1' and remain >= 2) then
+
+            end loop;
+
+            if (ss_reset = '1') then
+               ss_reset_latched <= '1';
+            end if;
+
+            -- main statemachine
+            case (state) is
+               when IDLE =>
+
+                  lastIndex    <= activeIndex;
                   timeoutCount <= (others => '0');
-                  sdram_Adr    <= std_logic_vector(unsigned(sdram_Adr) + 4);
-                  sdram_ena    <= '1';
-               end if;
-               
-            when RESETBIT9 =>
-               state             <= WAITWRITERESET;
-               sdram_ena         <= '1';
-               sdram_Adr         <= 7x"0" & std_logic_vector(resetAddr9) & "00";
-               sdram_rnw         <= '0';
-               sdram_dataWrite   <= (others => '1');
-               sdram_be          <= x"F";   
-               resetAddr9        <= resetAddr9 + 1;
-               retry_wait        <= 0;
-               
-            when WAITWRITERESET =>
-               if (sdram_done = '1') then
-                  state <= RESETBIT9;
-                  if (resetAddr9 = 0) then
-                     state            <= IDLE;
-                     ss_reset_latched <= '0';
+
+                  if (romcopy_active = '1') then
+
+                     state     <= ROMCOPY;
+                     sdram_Adr <= 27x"1000000";
+                     sdram_rnw <= '0';
+                     sdram_be  <= x"F";
+
+                  elsif (ss_reset_latched = '1') then
+
+                     state            <= RESETBIT9;
+                     if (FASTSIM = '1') then
+                        resetAddr9 <= 18x"3F000";
+                     end if;
+
+                  elsif (activeRequest = '1') then
+
+                     req_latched(activeIndex) <= '0';
+                     sdram_dataWrite          <= sdramMux_dataWrite(activeIndex);
+                     sdram_be                 <= sdramMux_writeMask(activeIndex);
+                     sdram_Adr                <= std_logic_vector(sdramMux_address(activeIndex));
+
+                     remain                   <= sdramMux_burstcount(activeIndex);
+
+                     if (sdramMux_rnw(activeIndex) = '1') then
+                        state                         <= WAITREAD;
+                        sdram_ena                     <= '1';
+                        sdram_rnw                     <= '1';
+                        sdramMux_granted(activeIndex) <= '1';
+                     else
+                        state                         <= WAITWRITE;
+                        sdram_ena                     <= '1';
+                        sdram_rnw                     <= '0';
+                     end if;
+
+                  elsif (rdp9fifo_empty = '0') then
+
+                     state             <= WAITFIFOWRITE;
+                     rdpfifo_rd        <= '1';
+                     sdram_ena         <= '1';
+                     sdram_rnw         <= '0';
+                     sdram_dataWrite   <= rdpfifo_Dout(31 downto 0);
+                     sdram_be          <= rdpfifo_Dout(53 downto 50);
+                     sdram_Adr         <= 7x"0" & rdpfifo_Dout(49 downto 32) & "00";
+
+                  elsif (rdp9fifoZ_empty = '0') then
+
+                     state             <= WAITFIFOWRITE;
+                     rdpfifoZ_rd       <= '1';
+                     sdram_ena         <= '1';
+                     sdram_rnw         <= '0';
+                     sdram_dataWrite   <= rdpfifoZ_Dout(31 downto 0);
+                     sdram_be          <= x"F";
+                     sdram_Adr         <= 7x"0" & rdpfifoZ_Dout(49 downto 32) & "00";
+
                   end if;
-               elsif (retry_wait = RETRY_AFTER) then
-                  retry_wait <= 0;
-                  retries    <= retries + 1;
-                  sdram_ena  <= '1';
-               else
-                  retry_wait <= retry_wait + 1;
-               end if;
-               
-            when ROMCOPY =>
-               if (romcopy_dataNew = '1') then
-                  romcopyfifo_wr  <= '1';
-                  romcopyfifo_din <= romcopy_dataRead(31 downto 0);
-                  romcopy_next    <= '1';
-               elsif (romcopy_next = '1') then
-                  romcopy_next    <= '0';
-                  romcopyfifo_wr  <= '1';
-                  romcopyfifo_din <= romcopy_dataRead(63 downto 32);
-               end if;
-               
-               if (romcopy_busy = '0' and romcopyfifo_empty = '0') then
-                  romcopy_busy     <= '1';
-                  romcopyfifo_rd   <= '1';
-                  sdram_ena        <= '1';
-                  sdram_dataWrite  <= romcopyfifo_dout;     
-               end if;
-               
-               if (romcopy_busy = '1' and sdram_done = '1') then
-                  romcopy_busy <= '0';
-                  sdram_Adr    <= std_logic_vector(unsigned(sdram_Adr) + 4);
-               end if;
-               
-               if (romcopy_busy = '0' and romcopy_active = '0' and romcopyfifo_empty = '1') then
-                  state <= IDLE;
-               end if;
 
-         end case;
+               when WAITWRITE | WAITFIFOWRITE =>
+                  timeoutCount <= timeoutCount + 1;
+                  if (timeoutCount(timeoutCount'high) = '1') then
+                     error <= '1';
+                  end if;
+                  if (sdram_done = '1') then
+                     state <= IDLE;
+                  end if;
 
+               when WAITREAD =>
+                  timeoutCount <= timeoutCount + 1;
+                  if (timeoutCount(timeoutCount'high) = '1') then
+                     error <= '1';
+                  end if;
+
+                  if (sdram_done = '1') then
+                     remain <= remain - 1;
+                     if (remain <= 1) then
+                        state  <= IDLE;
+                     end if;
+                  end if;
+
+                  if (sdram_reqprocessed = '1' and remain >= 2) then
+                     timeoutCount <= (others => '0');
+                     sdram_Adr    <= std_logic_vector(unsigned(sdram_Adr) + 4);
+                     sdram_ena    <= '1';
+                  end if;
+
+               when RESETBIT9 =>
+                  state             <= WAITWRITERESET;
+                  sdram_ena         <= '1';
+                  sdram_Adr         <= 7x"0" & std_logic_vector(resetAddr9) & "00";
+                  sdram_rnw         <= '0';
+                  sdram_dataWrite   <= (others => '1');
+                  sdram_be          <= x"F";
+                  resetAddr9        <= resetAddr9 + 1;
+                  retry_wait        <= 0;
+
+               when WAITWRITERESET =>
+                  if (sdram_done = '1') then
+                     state <= RESETBIT9;
+                     if (resetAddr9 = 0) then
+                        state            <= IDLE;
+                        ss_reset_latched <= '0';
+                     end if;
+                  elsif (retry_wait = RETRY_AFTER) then
+                     retry_wait <= 0;
+                     retries    <= retries + 1;
+                     sdram_ena  <= '1';
+                  else
+                     retry_wait <= retry_wait + 1;
+                  end if;
+
+               when ROMCOPY =>
+                  if (romcopy_dataNew = '1') then
+                     romcopyfifo_wr  <= '1';
+                     romcopyfifo_din <= romcopy_dataRead(31 downto 0);
+                     romcopy_next    <= '1';
+                  elsif (romcopy_next = '1') then
+                     romcopy_next    <= '0';
+                     romcopyfifo_wr  <= '1';
+                     romcopyfifo_din <= romcopy_dataRead(63 downto 32);
+                  end if;
+
+                  if (romcopy_busy = '0' and romcopyfifo_empty = '0') then
+                     romcopy_busy     <= '1';
+                     romcopyfifo_rd   <= '1';
+                     sdram_ena        <= '1';
+                     sdram_dataWrite  <= romcopyfifo_dout;
+                  end if;
+
+                  if (romcopy_busy = '1' and sdram_done = '1') then
+                     romcopy_busy <= '0';
+                     sdram_Adr    <= std_logic_vector(unsigned(sdram_Adr) + 4);
+                  end if;
+
+                  if (romcopy_busy = '0' and romcopy_active = '0' and romcopyfifo_empty = '1') then
+                     state <= IDLE;
+                  end if;
+
+            end case;
+         end if;
       end if;
    end process;
    
@@ -350,7 +370,7 @@ begin
    port map
    ( 
       clk      => clk1x,
-      reset    => '0',  
+      reset    => reset,
       Din      => rdp9fifo_Din,     
       Wr       => rdp9fifo_Wr,
       Full     => open,    
@@ -370,7 +390,7 @@ begin
    port map
    ( 
       clk      => clk1x,
-      reset    => '0',  
+      reset    => reset,
       Din      => rdp9fifoZ_Din,     
       Wr       => rdp9fifoZ_Wr,
       Full     => open,    
@@ -390,7 +410,7 @@ begin
    port map
    ( 
       clk      => clk1x,
-      reset    => '0',  
+      reset    => reset,
       Din      => romcopyfifo_din,     
       Wr       => romcopyfifo_wr,
       Full     => open,    

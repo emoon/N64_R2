@@ -603,7 +603,11 @@ begin
    process (clk1x)
    begin
       if rising_edge(clk1x) then
-         memory_quiet <= ss_memory_idle and sdrammux_idle;
+         if (core_hard_reset = '1') then
+            memory_quiet <= '0';
+         else
+            memory_quiet <= ss_memory_idle and sdrammux_idle;
+         end if;
       end if;
    end process;
 
@@ -1500,6 +1504,7 @@ begin
    port map
    (
       clk1x                => clk1x,
+      reset                => core_hard_reset,
       ss_reset             => ss_reset_1x,
                            
       error                => error_sdramMux,
