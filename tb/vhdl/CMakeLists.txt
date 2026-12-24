@@ -23,7 +23,10 @@ endif()
 message(STATUS "Found GHDL: ${GHDL_EXECUTABLE}")
 
 set(GHDL_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/run_ghdl.sh")
-set(GHDL_MEM_ARGS --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/ram_sdp.vhd")
+set(GHDL_MEM_ARGS
+    --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/ram_sdp.vhd"
+    --mem "${CMAKE_CURRENT_SOURCE_DIR}/mem/RamMLAB.vhd"
+)
 
 # Register a VHDL-2008 testbench executed via GHDL.
 # Usage: add_ghdl_test(<name> <top_entity> [WITH_MEM] <sources...>)
@@ -68,4 +71,12 @@ add_ghdl_test(si_pif tb_si_pif WITH_MEM
     ${CMAKE_SOURCE_DIR}/rtl/PIF.vhd
     ${CMAKE_SOURCE_DIR}/rtl/SI.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_si_pif.vhd
+)
+
+add_ghdl_test(cpu_cop0 tb_cpu_cop0 WITH_MEM
+    ${CMAKE_SOURCE_DIR}/rtl/export.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_TLB_instr.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_TLB_data.vhd
+    ${CMAKE_SOURCE_DIR}/rtl/cpu_cop0.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_cpu_cop0.vhd
 )
