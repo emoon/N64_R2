@@ -17,6 +17,8 @@ enum RegisterOffset {
 
 pub const SP_STATUS_HALT: u32 = 0b1;
 pub const SP_STATUS_DMA_BUSY: u32 = 0b100;
+pub const SP_STATUS_DMA_FULL: u32 = 0b1000;
+pub const SP_STATUS_IO_FULL: u32 = 0b1_0000;
 pub const SP_STATUS_INTERRUPT_ON_BREAK: u32 = 0b1000000;
 
 pub const SP_STATUS_SET_CLEAR_HALT: u32 = 0b1;
@@ -60,6 +62,14 @@ impl RSP {
 
     fn set_write_length(value: u32) {
         Self::set_register(RegisterOffset::WriteLength, value);
+    }
+
+    pub fn dma_full() -> u32 {
+        Self::get_register(RegisterOffset::DMAFull)
+    }
+
+    pub fn dma_busy() -> u32 {
+        Self::get_register(RegisterOffset::DMABusy)
     }
 
     pub fn status() -> u32 {
