@@ -207,6 +207,13 @@ add_ghdl_test(rdp_hwtest_v2 tb_rdp_hwtest_v2 WITH_MEM
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdp_hwtest_v2.vhd
 )
 
+add_ghdl_test(rdp_span_test tb_rdp_span_test WITH_MEM
+    ${RDP_RTL_SOURCES}
+    ${CMAKE_SOURCE_DIR}/rtl/memorymux.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/rdp_tb_pkg.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdp_span_test.vhd
+)
+
 add_ghdl_test(rsp tb_rsp WITH_MEM
     ${CMAKE_SOURCE_DIR}/rtl/functions.vhd
     ${CMAKE_CURRENT_SOURCE_DIR}/ram_tdp.vhd

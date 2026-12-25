@@ -125,6 +125,9 @@ entity RDP_pipeline is
       -- synthesis translate_on
       
       writePixel              : out std_logic := '0';
+      spanPixel               : out std_logic := '0';
+      spanPixelY              : out unsigned(11 downto 0) := (others => '0');
+      spanPixelZ              : out std_logic := '0';
       writePixelAddr          : out unsigned(25 downto 0);
       writePixelColorOut      : out tcolor3_u8 := (others => (others => '0'));
       writePixelCvg           : out unsigned(2 downto 0);
@@ -137,6 +140,7 @@ entity RDP_pipeline is
       
       copyPixelOut            : out std_logic := '0';
       copyAddrOut             : out unsigned(25 downto 0) := (others => '0');
+      copyYOut                : out unsigned(11 downto 0) := (others => '0');
       copyDataOut             : out unsigned(63 downto 0) := (others => '0');
       copyBEOut               : out unsigned(7 downto 0) := (others => '0');
       copyPixelFBData9Out     : out unsigned(31 downto 0) := (others => '0')
@@ -495,6 +499,8 @@ begin
       
          writePixel   <= '0';
          writePixelZ  <= '0';
+         spanPixel    <= '0';
+         spanPixelZ   <= '0';
                       
          copyPixelOut <= '0';
                       
@@ -844,6 +850,7 @@ begin
             
             if (stage_valid(STAGE_PALETTE) = '1' and settings_otherModes.cycleType(1) = '1') then
                copyPixelOut <= '1';
+               copyYOut     <= stage_y(STAGE_PALETTE);
                if (copyAddr(2 downto 0) /= 0 and copyBEShiftedNext /= 0) then
                   copyNext       <= '1';
                   copyBESaved    <= copyBEShiftedNext; 
@@ -982,6 +989,9 @@ begin
             stage_ditherC(STAGE_OUTPUT)  <= stage_ditherC(STAGE_BLENDER);
             
             writePixel        <= stage_valid(STAGE_OUTPUT - 1) and zUsePixel and (not settings_otherModes.cycleType(1));
+            spanPixel         <= stage_valid(STAGE_OUTPUT - 1) and (not settings_otherModes.cycleType(1));
+            spanPixelY        <= stage_y(STAGE_OUTPUT - 1);
+            spanPixelZ        <= stage_valid(STAGE_OUTPUT - 1) and (not settings_otherModes.cycleType(1)) and (settings_otherModes.zCompare or settings_otherModes.zUpdate);
             writePixelAddr    <= stage_addr(STAGE_OUTPUT - 1);
             for i in 0 to 2 loop
                if (blend_divEna = '1') then

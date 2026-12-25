@@ -51,6 +51,7 @@ entity memorymux is
       bus_RSP_done         : in  std_logic;           
       
       bus_RDP_addr         : out unsigned(19 downto 0) := (others => '0'); 
+      bus_RDP_dps          : out std_logic := '0';
       bus_RDP_dataWrite    : out std_logic_vector(31 downto 0);
       bus_RDP_read         : out std_logic;
       bus_RDP_write        : out std_logic;
@@ -190,12 +191,13 @@ begin
          bus_RSP_write   <= not req_rnw;
       end if;    
 
-      -- RDP
+      -- RDP (DPC 0x04100000-0x041FFFFF and DPS 0x04200000-0x042FFFFF)
       bus_RDP_read       <= '0';
       bus_RDP_write      <= '0';
       bus_RDP_addr       <= req_addr(19 downto 2) & "00";
+      bus_RDP_dps        <= req_addr(21);
       bus_RDP_dataWrite  <= data_rotated;
-      if (req_active = '1' and req_addr >= 16#04100000# and req_addr < 16#04200000#) then
+      if (req_active = '1' and req_addr >= 16#04100000# and req_addr < 16#04300000#) then
          bus_RDP_read    <= req_rnw;
          bus_RDP_write   <= not req_rnw;
       end if;        
@@ -395,17 +397,13 @@ begin
                            bus_slow <= 3;
                         end if;
 
-                     elsif (mem_address >= 16#04100000# and mem_address < 16#04200000#) then -- RDP
+                     elsif (mem_address >= 16#04100000# and mem_address < 16#04300000#) then -- RDP + DPS
                         state    <= WAITBUS;     
                         if (mem_rnw = '1') then
                            bus_slow <= 9;
                         else
                            bus_slow <= 3;
                         end if;
-                        
-                     elsif (mem_address >= 16#04200000# and mem_address < 16#04300000#) then -- DPS
-                        state    <= WAITSLOW;
-                        bus_slow <= 9;
 
                      elsif (mem_address >= 16#04300000# and mem_address < 16#04400000#) then -- MI
                         state    <= WAITBUS;  

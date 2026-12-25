@@ -36,6 +36,7 @@ entity RDP is
       irq_out              : out std_logic := '0';
             
       bus_addr             : in  unsigned(19 downto 0); 
+      bus_dps              : in  std_logic := '0';
       bus_dataWrite        : in  std_logic_vector(31 downto 0);
       bus_read             : in  std_logic;
       bus_write            : in  std_logic;
@@ -135,8 +136,33 @@ architecture arch of RDP is
    -- bus/mem multiplexing
    signal bus_read_latched          : std_logic := '0';
    signal bus_write_latched         : std_logic := '0';
+   signal bus_dps_latched           : std_logic := '0';
    signal reg_addr                  : unsigned(19 downto 0); 
    signal reg_dataWrite             : std_logic_vector(31 downto 0);
+
+   -- DPS (0x04200000) Span Test Mode registers & 288-byte (32 x 72-bit) span buffer
+   type t_spanRAM is array(0 to 31) of std_logic_vector(71 downto 0);
+   signal spanRAM                   : t_spanRAM := (others => (others => '0'));
+
+   signal dps_tbist_check           : std_logic := '0';
+   signal dps_tbist_go              : std_logic := '0';
+   signal dps_tbist_done            : std_logic := '0';
+   signal dps_test_enable           : std_logic := '0';
+   signal dps_buftest_addr          : unsigned(6 downto 0) := (others => '0');
+   signal dps_cspan_cnt             : unsigned(3 downto 0) := (others => '0');
+   signal dps_zspan_cnt             : unsigned(3 downto 0) := (others => '0');
+
+   signal spanC_buf_data            : std_logic_vector(127 downto 0) := (others => '0');
+   signal spanC_buf_hb              : std_logic_vector(15 downto 0) := (others => '0');
+   signal spanC_blockAddr           : unsigned(21 downto 0) := (others => '0');
+   signal spanC_lastY               : unsigned(11 downto 0) := (others => '0');
+   signal spanC_active              : std_logic := '0';
+
+   signal spanZ_buf_data            : std_logic_vector(127 downto 0) := (others => '0');
+   signal spanZ_buf_hb              : std_logic_vector(15 downto 0) := (others => '0');
+   signal spanZ_blockAddr           : unsigned(21 downto 0) := (others => '0');
+   signal spanZ_lastY               : unsigned(11 downto 0) := (others => '0');
+   signal spanZ_active              : std_logic := '0';
 
    -- Command RAM
    signal DPC_END                   : unsigned(23 downto 0) := (others => '0');
@@ -274,6 +300,7 @@ architecture arch of RDP is
    signal fillBE                    : unsigned(7 downto 0);
    signal fillColor                 : unsigned(63 downto 0);
    signal fillAddr                  : unsigned(25 downto 0) := (others => '0');
+   signal fillY                     : unsigned(11 downto 0);
 
    -- pipeline
    signal pipe_busy                 : std_logic;
@@ -311,6 +338,9 @@ architecture arch of RDP is
    signal pipeIn_copyFirst          : std_logic;
    
    signal writePixel                : std_logic;
+   signal spanPixel                 : std_logic;
+   signal spanPixelY                : unsigned(11 downto 0);
+   signal spanPixelZ                : std_logic;
    signal writePixelAddr            : unsigned(25 downto 0);
    signal writePixelColor           : tcolor3_u8;
    signal writePixelCvg             : unsigned(2 downto 0);
@@ -327,6 +357,7 @@ architecture arch of RDP is
    
    signal copyPixel                 : std_logic;
    signal copyAddr                  : unsigned(25 downto 0);
+   signal copyY                     : unsigned(11 downto 0);
    signal copyData                  : unsigned(63 downto 0);
    signal copyBE                    : unsigned(7 downto 0);
    signal copyPixelFBData9          : unsigned(31 downto 0);
@@ -377,7 +408,6 @@ architecture arch of RDP is
    signal export_loadValue          : rdp_export_type; 
    
    signal export_fillX              : unsigned(11 downto 0);
-   signal export_fillY              : unsigned(11 downto 0);
    
    signal export_pipeDone           : std_logic;       
    signal export_writePixelX        : unsigned(11 downto 0);
@@ -438,10 +468,35 @@ begin
 
    process (clk1x)
       variable var_dataRead         : std_logic_vector(31 downto 0) := (others => '0');
+      variable var_spanWord         : std_logic_vector(71 downto 0) := (others => '0');
+      variable var_spanSlot         : integer range 0 to 31;
+      variable var_lane32           : integer range 0 to 3;
+      variable var_lane16           : integer range 0 to 7;
+      variable var_lane8            : integer range 0 to 15;
+      variable var_be               : unsigned(7 downto 0);
+      variable var_leData           : std_logic_vector(63 downto 0);
+      variable var_blockAddr        : unsigned(21 downto 0);
+      variable var_spanY            : unsigned(11 downto 0);
+      variable var_hiHalf           : std_logic;
       variable rdram_finished_new   : std_logic;
       variable sdram_finished_new   : std_logic;      
       variable rdramZ_finished_new  : std_logic;
       variable sdramZ_finished_new  : std_logic;
+
+      procedure commit_span(
+         is_z           : std_logic;
+         buf_data       : std_logic_vector(127 downto 0);
+         buf_hb         : std_logic_vector(15 downto 0);
+         cnt_cur        : unsigned(3 downto 0);
+         signal cnt_out : out unsigned(3 downto 0)
+      ) is
+         variable even_idx : integer range 0 to 31;
+      begin
+         even_idx := to_integer(unsigned'(is_z & cnt_cur(2 downto 0) & '0'));
+         spanRAM(even_idx)     <= buf_hb(15 downto 8) & buf_data(127 downto 64);
+         spanRAM(even_idx + 1) <= buf_hb( 7 downto 0) & buf_data( 63 downto  0);
+         cnt_out               <= cnt_cur + 1;
+      end procedure;
    begin
       if rising_edge(clk1x) then
       
@@ -478,6 +533,25 @@ begin
             
             bus_read_latched         <= '0';
             bus_write_latched        <= '0';
+            bus_dps_latched          <= '0';
+
+            dps_tbist_check          <= '0';
+            dps_tbist_go             <= '0';
+            dps_tbist_done           <= '0';
+            dps_test_enable          <= '0';
+            dps_buftest_addr         <= (others => '0');
+            dps_cspan_cnt            <= (others => '0');
+            dps_zspan_cnt            <= (others => '0');
+            spanC_buf_data           <= (others => '0');
+            spanC_buf_hb             <= (others => '0');
+            spanC_blockAddr          <= (others => '0');
+            spanC_lastY              <= (others => '0');
+            spanC_active             <= '0';
+            spanZ_buf_data           <= (others => '0');
+            spanZ_buf_hb             <= (others => '0');
+            spanZ_blockAddr          <= (others => '0');
+            spanZ_lastY              <= (others => '0');
+            spanZ_active             <= '0';
             
             DPC_END                  <= ss_in(0)(47 downto 24); --(others => '0');
             memState                 <= MEMIDLE;
@@ -507,37 +581,72 @@ begin
                   DPC_TMEM <= DPC_TMEM + 1;
                end if;
    
-               -- bus read
+               -- bus read/write latch
                if (bus_read = '1') then
                   bus_read_latched <= '1';
+                  bus_dps_latched  <= bus_dps;
+               end if;
+               if (bus_write = '1') then
+                  bus_write_latched <= '1';
+                  bus_dps_latched   <= bus_dps;
                end if;
                
                var_dataRead := (others => '0');
-               case (reg_addr(19 downto 0)) is   
-                  when x"00000" => var_dataRead(23 downto 0) := std_logic_vector(DPC_START_NEXT);  
-                  when x"00004" => var_dataRead(23 downto 0) := std_logic_vector(DPC_END_NEXT);
-                  when x"00008" => var_dataRead(23 downto 0) := std_logic_vector(DPC_CURRENT);
-                  when x"0000C" =>
-                     var_dataRead(0)  := DPC_STATUS_xbus_dmem_dma;
-                     var_dataRead(1)  := DPC_STATUS_freeze;
-                     var_dataRead(2)  := DPC_STATUS_flush;
-                     var_dataRead(3)  := DPC_STATUS_start_gclk;
-                     var_dataRead(4)  := rdp_tmem_busy;
-                     var_dataRead(5)  := rdp_pipe_busy or DPC_STATUS_start_gclk; -- stays set from DP_END until SyncFull
-                     -- Keep DP_STATUS.BUFFER_BUSY (bit 6) cleared as in upstream N64_MiSTer; rdp_buf_busy drives DPC_BUFBUSY counter.
-                     -- Exposing rdp_buf_busy in b8b7eef caused nemu64-test 'RDP STATUS: Flags during a run' to read 0xe8 instead of 0xa8.
-                     var_dataRead(6)  := '0';
-                     var_dataRead(7)  := DPC_STATUS_cbuf_ready;
-                     var_dataRead(8)  := DPC_STATUS_dma_busy;
-                     var_dataRead(9)  := DPC_STATUS_end_pending;
-                     var_dataRead(10) := DPC_STATUS_start_pending;
-                  
-                  when x"00010" => var_dataRead(23 downto 0) := std_logic_vector(DPC_CLOCK);  
-                  when x"00014" => var_dataRead(23 downto 0) := std_logic_vector(DPC_BUFBUSY);  
-                  when x"00018" => var_dataRead(23 downto 0) := std_logic_vector(DPC_PIPEBUSY);  
-                  when x"0001C" => var_dataRead(23 downto 0) := std_logic_vector(DPC_TMEM);  
-                  when others   => null;             
-               end case;
+               if (bus_dps_latched = '1' and RSP_RDP_reg_read = '0' and RSP_RDP_reg_write = '0') then
+                  case (reg_addr(19 downto 0)) is
+                     when x"00000" => -- DPS_TBIST
+                        var_dataRead(0) := dps_tbist_check;
+                        var_dataRead(1) := dps_tbist_go;
+                        var_dataRead(2) := dps_tbist_done;
+                     when x"00004" => -- DPS_TEST_MODE
+                        var_dataRead(0)            := dps_test_enable;
+                        var_dataRead(2)            := '1';
+                        var_dataRead(7)            := '1';
+                        var_dataRead(15 downto 12) := std_logic_vector(dps_zspan_cnt xor "1000");
+                        var_dataRead(19 downto 16) := std_logic_vector(dps_zspan_cnt);
+                        var_dataRead(23 downto 20) := std_logic_vector(dps_cspan_cnt xor "1000");
+                        var_dataRead(27 downto 24) := std_logic_vector(dps_cspan_cnt);
+                     when x"00008" => -- DPS_BUFTEST_ADDR
+                        var_dataRead(6 downto 0)   := std_logic_vector(dps_buftest_addr);
+                     when x"0000C" => -- DPS_BUFTEST_DATA
+                        if (dps_test_enable = '1') then
+                           var_spanWord := spanRAM(to_integer(dps_buftest_addr(6 downto 2)));
+                           case (dps_buftest_addr(1 downto 0)) is
+                              when "00"   => var_dataRead             := var_spanWord(63 downto 32);
+                              when "01"   => var_dataRead             := var_spanWord(31 downto 0);
+                              when "10"   => var_dataRead(7 downto 0) := var_spanWord(71 downto 64);
+                              when others => var_dataRead             := (others => '0');
+                           end case;
+                        end if;
+                     when others => null;
+                  end case;
+               else
+                  case (reg_addr(19 downto 0)) is
+                     when x"00000" => var_dataRead(23 downto 0) := std_logic_vector(DPC_START_NEXT);
+                     when x"00004" => var_dataRead(23 downto 0) := std_logic_vector(DPC_END_NEXT);
+                     when x"00008" => var_dataRead(23 downto 0) := std_logic_vector(DPC_CURRENT);
+                     when x"0000C" =>
+                        var_dataRead(0)  := DPC_STATUS_xbus_dmem_dma;
+                        var_dataRead(1)  := DPC_STATUS_freeze;
+                        var_dataRead(2)  := DPC_STATUS_flush;
+                        var_dataRead(3)  := DPC_STATUS_start_gclk;
+                        var_dataRead(4)  := rdp_tmem_busy;
+                        var_dataRead(5)  := rdp_pipe_busy or DPC_STATUS_start_gclk; -- stays set from DP_END until SyncFull
+                        -- Keep DP_STATUS.BUFFER_BUSY (bit 6) cleared as in upstream N64_MiSTer; rdp_buf_busy drives DPC_BUFBUSY counter.
+                        -- Exposing rdp_buf_busy in b8b7eef caused nemu64-test 'RDP STATUS: Flags during a run' to read 0xe8 instead of 0xa8.
+                        var_dataRead(6)  := '0';
+                        var_dataRead(7)  := DPC_STATUS_cbuf_ready;
+                        var_dataRead(8)  := DPC_STATUS_dma_busy;
+                        var_dataRead(9)  := DPC_STATUS_end_pending;
+                        var_dataRead(10) := DPC_STATUS_start_pending;
+
+                     when x"00010" => var_dataRead(23 downto 0) := std_logic_vector(DPC_CLOCK);
+                     when x"00014" => var_dataRead(23 downto 0) := std_logic_vector(DPC_BUFBUSY);
+                     when x"00018" => var_dataRead(23 downto 0) := std_logic_vector(DPC_PIPEBUSY);
+                     when x"0001C" => var_dataRead(23 downto 0) := std_logic_vector(DPC_TMEM);
+                     when others   => null;
+                  end case;
+               end if;
                
                if (bus_read_latched = '1' and RSP_RDP_reg_write = '0' and RSP_RDP_reg_read = '0') then
                   bus_done         <= '1';
@@ -546,11 +655,6 @@ begin
                end if;
                
                RSP_RDP_reg_dataIn <= unsigned(var_dataRead);
-               
-               -- bus write
-               if (bus_write = '1') then
-                  bus_write_latched <= '1';
-               end if;
                
                if (cmdfifo_wr = '1') then
                   DPC_CURRENT   <= DPC_CURRENT + 8;
@@ -562,53 +666,86 @@ begin
                end if;
                
                if ((bus_write_latched = '1' and RSP_RDP_reg_read = '0') or RSP_RDP_reg_write = '1') then
- 
-                  case (reg_addr(19 downto 0)) is
-                     when x"00000" =>
-                        if (DPC_STATUS_start_pending = '0') then -- wrong according to n64brew, should always update, systemtest proves otherwise!
-                           DPC_START_NEXT <= unsigned(reg_dataWrite(23 downto 3)) & "000";
-                        end if;
-                        DPC_STATUS_start_pending <= '1';
-                     
-                     when x"00004" => 
-                        DPC_END_NEXT <= unsigned(reg_dataWrite(23 downto 3)) & "000";
-                        
-                        if (DPC_STATUS_start_pending = '0') then
-                           DPC_STATUS_dma_busy <= '1';
-                           DPC_END             <= unsigned(reg_dataWrite(23 downto 3)) & "000";
-                        else
-                           if (DPC_STATUS_dma_busy = '0') then
-                              DPC_STATUS_start_pending <= '0';
-                              DPC_STATUS_dma_busy      <= '1';
-                              DPC_CURRENT              <= DPC_START_NEXT;
-                              DPC_END                  <= unsigned(reg_dataWrite(23 downto 3)) & "000";
-                           else
-                              DPC_STATUS_end_pending <= '1';
+                  if (bus_dps_latched = '1' and RSP_RDP_reg_write = '0') then
+                     case (reg_addr(19 downto 0)) is
+                        when x"00000" => -- DPS_TBIST
+                           dps_tbist_check <= reg_dataWrite(0);
+                           dps_tbist_go    <= reg_dataWrite(1);
+                           if (reg_dataWrite(2) = '1') then
+                              dps_tbist_done <= '0';
+                           elsif (reg_dataWrite(1) = '1') then
+                              dps_tbist_done <= '1';
                            end if;
-                        end if;
+                        when x"00004" => -- DPS_TEST_MODE
+                           if (dps_test_enable = '1' and reg_dataWrite(0) = '0') then
+                              dps_cspan_cnt <= (others => '0');
+                              dps_zspan_cnt <= (others => '0');
+                              spanC_active  <= '0';
+                              spanZ_active  <= '0';
+                           end if;
+                           dps_test_enable <= reg_dataWrite(0);
+                        when x"00008" => -- DPS_BUFTEST_ADDR
+                           dps_buftest_addr <= unsigned(reg_dataWrite(6 downto 0));
+                        when x"0000C" => -- DPS_BUFTEST_DATA
+                           if (dps_test_enable = '1') then
+                              var_spanSlot := to_integer(dps_buftest_addr(6 downto 2));
+                              case (dps_buftest_addr(1 downto 0)) is
+                                 when "00"   => spanRAM(var_spanSlot)(63 downto 32) <= reg_dataWrite;
+                                 when "01"   => spanRAM(var_spanSlot)(31 downto 0)  <= reg_dataWrite;
+                                 when "10"   => spanRAM(var_spanSlot)(71 downto 64) <= reg_dataWrite(7 downto 0);
+                                 when others => null;
+                              end case;
+                           end if;
+                        when others => null;
+                     end case;
+                  else
+                     case (reg_addr(19 downto 0)) is
+                        when x"00000" =>
+                           if (DPC_STATUS_start_pending = '0') then -- wrong according to n64brew, should always update, systemtest proves otherwise!
+                              DPC_START_NEXT <= unsigned(reg_dataWrite(23 downto 3)) & "000";
+                           end if;
+                           DPC_STATUS_start_pending <= '1';
                         
-                        if (DPC_STATUS_freeze = '0') then
-                           DPC_STATUS_start_gclk <= '1';
-                        end if;
-                     
-                     when x"0000C" => 
-                        if (reg_dataWrite(0) = '1') then DPC_STATUS_xbus_dmem_dma <= '0'; end if;
-                        if (reg_dataWrite(1) = '1') then DPC_STATUS_xbus_dmem_dma <= '1'; end if;
-                        if (reg_dataWrite(2) = '1') then 
-                           DPC_STATUS_freeze     <= '0'; 
-                           DPC_STATUS_start_gclk <= '1';
-                        end if;
-                        if (reg_dataWrite(3) = '1') then DPC_STATUS_freeze        <= '1'; end if;
-                        if (reg_dataWrite(4) = '1') then DPC_STATUS_flush         <= '0'; end if;
-                        if (reg_dataWrite(5) = '1') then DPC_STATUS_flush         <= '1'; end if;
-                        if (reg_dataWrite(6) = '1') then DPC_TMEM     <= (others => '0'); end if;
-                        if (reg_dataWrite(7) = '1') then DPC_PIPEBUSY <= (others => '0'); end if;
-                        if (reg_dataWrite(8) = '1') then DPC_BUFBUSY  <= (others => '0'); end if;
-                        if (reg_dataWrite(9) = '1') then DPC_CLOCK    <= (others => '0'); end if;
-                     
-                     when others   => null; 
+                        when x"00004" =>
+                           DPC_END_NEXT <= unsigned(reg_dataWrite(23 downto 3)) & "000";
 
-                  end case;
+                           if (DPC_STATUS_start_pending = '0') then
+                              DPC_STATUS_dma_busy <= '1';
+                              DPC_END             <= unsigned(reg_dataWrite(23 downto 3)) & "000";
+                           else
+                              if (DPC_STATUS_dma_busy = '0') then
+                                 DPC_STATUS_start_pending <= '0';
+                                 DPC_STATUS_dma_busy      <= '1';
+                                 DPC_CURRENT              <= DPC_START_NEXT;
+                                 DPC_END                  <= unsigned(reg_dataWrite(23 downto 3)) & "000";
+                              else
+                                 DPC_STATUS_end_pending <= '1';
+                              end if;
+                           end if;
+
+                           if (DPC_STATUS_freeze = '0') then
+                              DPC_STATUS_start_gclk <= '1';
+                           end if;
+
+                        when x"0000C" =>
+                           if (reg_dataWrite(0) = '1') then DPC_STATUS_xbus_dmem_dma <= '0'; end if;
+                           if (reg_dataWrite(1) = '1') then DPC_STATUS_xbus_dmem_dma <= '1'; end if;
+                           if (reg_dataWrite(2) = '1') then
+                              DPC_STATUS_freeze     <= '0';
+                              DPC_STATUS_start_gclk <= '1';
+                           end if;
+                           if (reg_dataWrite(3) = '1') then DPC_STATUS_freeze        <= '1'; end if;
+                           if (reg_dataWrite(4) = '1') then DPC_STATUS_flush         <= '0'; end if;
+                           if (reg_dataWrite(5) = '1') then DPC_STATUS_flush         <= '1'; end if;
+                           if (reg_dataWrite(6) = '1') then DPC_TMEM     <= (others => '0'); end if;
+                           if (reg_dataWrite(7) = '1') then DPC_PIPEBUSY <= (others => '0'); end if;
+                           if (reg_dataWrite(8) = '1') then DPC_BUFBUSY  <= (others => '0'); end if;
+                           if (reg_dataWrite(9) = '1') then DPC_CLOCK    <= (others => '0'); end if;
+
+                        when others   => null;
+
+                     end case;
+                  end if;
                   
                elsif (DPC_STATUS_dma_busy = '1' and DPC_CURRENT >= DPC_END) then
                
@@ -624,6 +761,96 @@ begin
                end if;
 
             end if; -- ce
+
+            -- Span buffer capture (16-byte staging register committed into 8-chunk ring buffer)
+            if (dps_test_enable = '0') then
+               -- Color span buffer (rows 0x00..0x3F)
+               if (spanPixel = '1') then
+                  if (spanC_active = '1' and (writePixelAddr(25 downto 4) /= spanC_blockAddr or spanPixelY /= spanC_lastY)) then
+                     commit_span('0', spanC_buf_data, spanC_buf_hb, dps_cspan_cnt, dps_cspan_cnt);
+                  end if;
+                  spanC_blockAddr <= writePixelAddr(25 downto 4);
+                  spanC_lastY     <= spanPixelY;
+                  spanC_active    <= '1';
+
+                  if (settings_colorImage.FB_size = SIZE_32BIT) then
+                     var_lane32 := to_integer(writePixelAddr(3 downto 2));
+                     spanC_buf_data(127 - var_lane32 * 32 downto 96 - var_lane32 * 32) <= std_logic_vector(writePixelData32);
+                     spanC_buf_hb(15 - var_lane32 * 4 downto 12 - var_lane32 * 4)      <= writePixelData32(16) & writePixelData32(16) & writePixelData32(0) & writePixelData32(0);
+                  elsif (settings_colorImage.FB_size = SIZE_16BIT) then
+                     var_lane16 := to_integer(writePixelAddr(3 downto 1));
+                     spanC_buf_data(127 - var_lane16 * 16 downto 112 - var_lane16 * 16) <= std_logic_vector(writePixelData16);
+                     spanC_buf_hb(15 - var_lane16 * 2 downto 14 - var_lane16 * 2)       <= std_logic_vector(writePixelCvg(1 downto 0));
+                  elsif (settings_colorImage.FB_size = SIZE_8BIT) then
+                     var_lane8 := to_integer(writePixelAddr(3 downto 0));
+                     spanC_buf_data(127 - var_lane8 * 8 downto 120 - var_lane8 * 8) <= std_logic_vector(writePixelData8);
+                     if (writePixelAddr(0) = '1') then
+                        spanC_buf_hb(15 - (var_lane8 / 2) * 2 downto 14 - (var_lane8 / 2) * 2) <= writePixelData8(0) & writePixelData8(0);
+                     end if;
+                  end if;
+
+               elsif (fillWrite = '1' or copyPixel = '1') then
+                  if (fillWrite = '1') then
+                     var_blockAddr := fillAddr(25 downto 4);
+                     var_spanY     := fillY;
+                     var_hiHalf    := not fillAddr(3);
+                     var_be        := fillBE sll to_integer(fillAddr(2 downto 0));
+                     var_leData    := std_logic_vector(fillColor);
+                  else
+                     var_blockAddr := copyAddr(25 downto 4);
+                     var_spanY     := copyY;
+                     var_hiHalf    := not copyAddr(3);
+                     var_be        := copyBE;
+                     var_leData    := std_logic_vector(copyData);
+                  end if;
+
+                  if (var_be /= x"00") then
+                     if (spanC_active = '1' and (var_blockAddr /= spanC_blockAddr or var_spanY /= spanC_lastY)) then
+                        commit_span('0', spanC_buf_data, spanC_buf_hb, dps_cspan_cnt, dps_cspan_cnt);
+                     end if;
+                     spanC_blockAddr <= var_blockAddr;
+                     spanC_lastY     <= var_spanY;
+                     spanC_active    <= '1';
+
+                     for b in 0 to 7 loop
+                        if (var_be(b) = '1') then
+                           if (var_hiHalf = '1') then
+                              spanC_buf_data(127 - b * 8 downto 120 - b * 8) <= var_leData(b * 8 + 7 downto b * 8);
+                              if ((b mod 2) = 1) then
+                                 spanC_buf_hb(15 - (b / 2) * 2 downto 14 - (b / 2) * 2) <= var_leData(b * 8) & var_leData(b * 8);
+                              end if;
+                           else
+                              spanC_buf_data(63 - b * 8 downto 56 - b * 8) <= var_leData(b * 8 + 7 downto b * 8);
+                              if ((b mod 2) = 1) then
+                                 spanC_buf_hb(7 - (b / 2) * 2 downto 6 - (b / 2) * 2) <= var_leData(b * 8) & var_leData(b * 8);
+                              end if;
+                           end if;
+                        end if;
+                     end loop;
+                  end if;
+
+               elsif (poly_done = '1' and spanC_active = '1') then
+                  commit_span('0', spanC_buf_data, spanC_buf_hb, dps_cspan_cnt, dps_cspan_cnt);
+                  spanC_active <= '0';
+               end if;
+
+               -- Depth span buffer (rows 0x40..0x7F)
+               if (spanPixelZ = '1') then
+                  if (spanZ_active = '1' and (writePixelAddrZ(25 downto 4) /= spanZ_blockAddr or spanPixelY /= spanZ_lastY)) then
+                     commit_span('1', spanZ_buf_data, spanZ_buf_hb, dps_zspan_cnt, dps_zspan_cnt);
+                  end if;
+                  spanZ_blockAddr <= writePixelAddrZ(25 downto 4);
+                  spanZ_lastY     <= spanPixelY;
+                  spanZ_active    <= '1';
+
+                  var_lane16 := to_integer(writePixelAddrZ(3 downto 1));
+                  spanZ_buf_data(127 - var_lane16 * 16 downto 112 - var_lane16 * 16) <= std_logic_vector(writePixelDataZ(15 downto 0));
+                  spanZ_buf_hb(15 - var_lane16 * 2 downto 14 - var_lane16 * 2)       <= std_logic_vector(writePixelDataZ(17 downto 16));
+               elsif (poly_done = '1' and spanZ_active = '1') then
+                  commit_span('1', spanZ_buf_data, spanZ_buf_hb, dps_zspan_cnt, dps_zspan_cnt);
+                  spanZ_active <= '0';
+               end if;
+            end if;
          
          end if; -- no reset
          
@@ -1066,13 +1293,13 @@ begin
       pipeIn_cvg16            => pipeIn_cvg16, 
       pipeInSTWZ              => pipeInSTWZ,
       fillX                   => export_fillX,   
-      fillY                   => export_fillY, 
       -- synthesis translate_on
 
       fillWrite               => fillWrite,
       fillBE                  => fillBE,   
       fillColor               => fillColor,
-      fillAddr                => fillAddr 
+      fillAddr                => fillAddr,
+      fillY                   => fillY
    );
    
    TextureRamDataIn(0) <= TextureRam0Data;
@@ -1330,6 +1557,9 @@ begin
       -- synthesis translate_on
       
       writePixel              => writePixel,     
+      spanPixel               => spanPixel,
+      spanPixelY              => spanPixelY,
+      spanPixelZ              => spanPixelZ,
       writePixelAddr          => writePixelAddr,      
       writePixelColorOut      => writePixelColor,
       writePixelCvg           => writePixelCvg,
@@ -1342,6 +1572,7 @@ begin
       
       copyPixelOut            => copyPixel,
       copyAddrOut             => copyAddr,
+      copyYOut                => copyY,
       copyDataOut             => copyData,
       copyBEOut               => copyBE,
       copyPixelFBData9Out     => copyPixelFBData9
@@ -1920,7 +2151,7 @@ begin
                            write(line_out, string'(" X ")); 
                            write(line_out, to_string_len(to_integer(export_fillX_mod), 5));
                            write(line_out, string'(" Y ")); 
-                           write(line_out, to_string_len(to_integer(export_fillY), 5));
+                           write(line_out, to_string_len(to_integer(fillY), 5));
                            write(line_out, string'(" D1 "));
                            write(line_out, to_hstring(to_unsigned(0, 30) & export_fillColor(8) & export_fillColor(8)));
                            write(line_out, string'(" D2 "));
@@ -1959,7 +2190,7 @@ begin
                            write(line_out, string'(" X ")); 
                            write(line_out, to_string_len(to_integer(export_fillX_mod), 5));
                            write(line_out, string'(" Y ")); 
-                           write(line_out, to_string_len(to_integer(export_fillY), 5));
+                           write(line_out, to_string_len(to_integer(fillY), 5));
                            write(line_out, string'(" D1 "));
                            write(line_out, to_hstring(to_unsigned(0, 32)));
                            write(line_out, string'(" D2 "));

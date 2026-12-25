@@ -101,13 +101,13 @@ entity RDP_raster is
       pipeIn_cvg16            : out unsigned(15 downto 0) := (others => '0');
       pipeInSTWZ              : out tcolor4_s32;
       fillX                   : out unsigned(11 downto 0) := (others => '0');
-      fillY                   : out unsigned(11 downto 0) := (others => '0');
       -- synthesis translate_on
 
       fillWrite               : out std_logic := '0';
       fillBE                  : out unsigned(7 downto 0) := (others => '0');
       fillColor               : out unsigned(63 downto 0) := (others => '0');
-      fillAddr                : out unsigned(25 downto 0) := (others => '0')
+      fillAddr                : out unsigned(25 downto 0) := (others => '0');
+      fillY                   : out unsigned(11 downto 0) := (others => '0')
    );
 end entity;
 
@@ -1244,9 +1244,9 @@ begin
                   fillAddr       <= calcPixelAddr;
                   fillColor      <= byteswap32(settings_fillcolor.color) & byteswap32(settings_fillcolor.color);
                   fillBE         <= (others => '1');
+                  fillY          <= line_posY;
                   -- synthesis translate_off
                   fillX          <= line_posX;
-                  fillY          <= line_posY;
                   -- synthesis translate_on
                   
                   case (settings_colorImage.FB_size) is
@@ -1522,9 +1522,9 @@ begin
                         fillAddr  <= v_q_cur & "000";
                         fillColor <= byteswap32(settings_fillcolor.color) & byteswap32(settings_fillcolor.color);
                         fillBE    <= fill0_em_blk(fill0_em_slot);
+                        fillY     <= line_posY;
                         -- synthesis translate_off
                         fillX     <= line_posX;
-                        fillY     <= line_posY;
                         -- synthesis translate_on
                      end if;
 

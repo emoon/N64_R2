@@ -356,6 +356,7 @@ architecture arch of n64top is
    signal bus_RSP_done           : std_logic;     
    
    signal bus_RDP_addr           : unsigned(19 downto 0); 
+   signal bus_RDP_dps            : std_logic;
    signal bus_RDP_dataWrite      : std_logic_vector(31 downto 0);
    signal bus_RDP_read           : std_logic;
    signal bus_RDP_write          : std_logic;
@@ -774,6 +775,7 @@ begin
       irq_out              => irqVector(5),
                            
       bus_addr             => bus_RDP_addr,     
+      bus_dps              => bus_RDP_dps,
       bus_dataWrite        => bus_RDP_dataWrite,
       bus_read             => bus_RDP_read,     
       bus_write            => bus_RDP_write,    
@@ -1602,6 +1604,7 @@ begin
       bus_RSP_done         => bus_RSP_done,        
 
       bus_RDP_addr         => bus_RDP_addr,     
+      bus_RDP_dps          => bus_RDP_dps,
       bus_RDP_dataWrite    => bus_RDP_dataWrite,
       bus_RDP_read         => bus_RDP_read,     
       bus_RDP_write        => bus_RDP_write,    
