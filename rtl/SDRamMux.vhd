@@ -8,13 +8,14 @@ use IEEE.numeric_std.all;
 
 package pSDRAM is
 
-   constant SDRAMMUXCOUNT : integer := 5;
+   constant SDRAMMUXCOUNT : integer := 6;
    
-   constant SDRAMMUX_SAV  : integer := 0;
-   constant SDRAMMUX_PIF  : integer := 1;
-   constant SDRAMMUX_PI   : integer := 2;
-   constant SDRAMMUX_RDP  : integer := 3;
-   constant SDRAMMUX_VI   : integer := 4;
+   constant SDRAMMUX_SAV    : integer := 0;
+   constant SDRAMMUX_PIF    : integer := 1;
+   constant SDRAMMUX_PI     : integer := 2;
+   constant SDRAMMUX_MEMMUX : integer := 3;
+   constant SDRAMMUX_RDP    : integer := 4;
+   constant SDRAMMUX_VI     : integer := 5;
    
    -- clk1x cycles a write of the reset sequence waits for its answer before it is sent again
    constant RETRY_AFTER   : integer := 4095;
@@ -78,6 +79,8 @@ entity SDRamMux is
       sdramMux_granted     : out tSDRAMSingle;
       sdramMux_done        : out tSDRAMSingle;
       sdramMux_dataRead    : out std_logic_vector(31 downto 0);
+      memmux_rmw           : in  std_logic := '0';
+      memmux_rmw_retry     : out std_logic := '0';
       
       romcopy_dataNew      : in  std_logic;
       romcopy_dataRead     : in  std_logic_vector(63 downto 0);
@@ -131,6 +134,14 @@ architecture arch of SDRamMux is
    -- rdp fifo Z Buffer
    signal rdpfifoZ_Dout    : std_logic_vector(49 downto 0);
    signal rdpfifoZ_Rd      : std_logic := '0'; 
+
+   -- exact unpopped FIFO counts & MEMMUX bounded-drain / RMW coherence tracking
+   signal rdp9_count       : integer range 0 to 128 := 0;
+   signal rdp9Z_count      : integer range 0 to 128 := 0;
+   signal memmux_wait_c    : integer range 0 to 128 := 0;
+   signal memmux_wait_z    : integer range 0 to 128 := 0;
+   signal memmux_rmw_addr  : unsigned(17 downto 0) := (others => '0');
+   signal memmux_rmw_dirty : std_logic := '0';
    
    -- romcopy fifo
    signal romcopy_busy        : std_logic := '0';
@@ -164,6 +175,10 @@ begin
    process (clk1x)
       variable activeRequest : std_logic;
       variable activeIndex   : integer range 0 to SDRAMMUXCOUNT - 1;
+      variable v_rdp9_cnt    : integer range 0 to 128;
+      variable v_rdp9Z_cnt   : integer range 0 to 128;
+      variable v_wait_c      : integer range 0 to 128;
+      variable v_wait_z      : integer range 0 to 128;
    begin
       if rising_edge(clk1x) then
          if (reset = '1') then
@@ -178,6 +193,13 @@ begin
             resetAddr9       <= (others => '0');
             rdpfifo_rd       <= '0';
             rdpfifoZ_rd      <= '0';
+            rdp9_count       <= 0;
+            rdp9Z_count      <= 0;
+            memmux_wait_c    <= 0;
+            memmux_wait_z    <= 0;
+            memmux_rmw_addr  <= (others => '0');
+            memmux_rmw_dirty <= '0';
+            memmux_rmw_retry <= '0';
             romcopy_busy     <= '0';
             romcopy_next     <= '0';
             romcopyfifo_wr   <= '0';
@@ -190,9 +212,28 @@ begin
             sdram_ena         <= '0';
             rdpfifo_rd        <= '0';
             rdpfifoZ_rd       <= '0';
+            memmux_rmw_retry  <= '0';
             romcopyfifo_wr    <= '0';
             romcopyfifo_rd    <= '0';
             sdramMux_granted  <= (others => '0');
+
+            -- Track exact unpopped FIFO depth (avoiding SyncFifoFallThrough's 1-cycle Empty lag)
+            -- and snapshot the bounded drain count on each new MEMMUX request.
+            v_rdp9_cnt  := rdp9_count;
+            v_rdp9Z_cnt := rdp9Z_count;
+            if (rdp9fifo_Wr = '1' and rdp9_count < 127) then
+               v_rdp9_cnt := v_rdp9_cnt + 1;
+            end if;
+            if (rdp9fifoZ_Wr = '1' and rdp9Z_count < 127) then
+               v_rdp9Z_cnt := v_rdp9Z_cnt + 1;
+            end if;
+
+            v_wait_c := memmux_wait_c;
+            v_wait_z := memmux_wait_z;
+            if (sdramMux_request(SDRAMMUX_MEMMUX) = '1') then
+               v_wait_c := v_rdp9_cnt;
+               v_wait_z := v_rdp9Z_cnt;
+            end if;
 
             -- request handling
             activeRequest := '0';
@@ -201,9 +242,11 @@ begin
                   req_latched(i) <= '1';
                end if;
 
-               if (sdramMux_request(i) = '1' or req_latched(i) = '1') then
-                  activeRequest := '1';
-                  activeIndex   := i;
+               if (i /= SDRAMMUX_MEMMUX or (v_wait_c = 0 and v_wait_z = 0)) then
+                  if (sdramMux_request(i) = '1' or req_latched(i) = '1') then
+                     activeRequest := '1';
+                     activeIndex   := i;
+                  end if;
                end if;
 
             end loop;
@@ -236,21 +279,45 @@ begin
                   elsif (activeRequest = '1') then
 
                      req_latched(activeIndex) <= '0';
-                     sdram_dataWrite          <= sdramMux_dataWrite(activeIndex);
-                     sdram_be                 <= sdramMux_writeMask(activeIndex);
-                     sdram_Adr                <= std_logic_vector(sdramMux_address(activeIndex));
-
-                     remain                   <= sdramMux_burstcount(activeIndex);
-
-                     if (sdramMux_rnw(activeIndex) = '1') then
-                        state                         <= WAITREAD;
-                        sdram_ena                     <= '1';
-                        sdram_rnw                     <= '1';
-                        sdramMux_granted(activeIndex) <= '1';
+                     if (activeIndex = SDRAMMUX_MEMMUX and sdramMux_rnw(activeIndex) = '0' and memmux_rmw = '1' and memmux_rmw_dirty = '1') then
+                        memmux_rmw_dirty <= '0';
+                        memmux_rmw_retry <= '1';
                      else
-                        state                         <= WAITWRITE;
-                        sdram_ena                     <= '1';
-                        sdram_rnw                     <= '0';
+                        sdram_dataWrite          <= sdramMux_dataWrite(activeIndex);
+                        sdram_be                 <= sdramMux_writeMask(activeIndex);
+                        sdram_Adr                <= std_logic_vector(sdramMux_address(activeIndex));
+
+                        remain                   <= sdramMux_burstcount(activeIndex);
+
+                        if (sdramMux_rnw(activeIndex) = '1') then
+                           state                         <= WAITREAD;
+                           sdram_ena                     <= '1';
+                           sdram_rnw                     <= '1';
+                           sdramMux_granted(activeIndex) <= '1';
+                           if (activeIndex = SDRAMMUX_MEMMUX) then
+                              memmux_rmw_addr  <= sdramMux_address(activeIndex)(19 downto 2);
+                              memmux_rmw_dirty <= '0';
+                           end if;
+                        else
+                           state                         <= WAITWRITE;
+                           sdram_ena                     <= '1';
+                           sdram_rnw                     <= '0';
+                        end if;
+                     end if;
+
+                  elsif (rdp9fifoZ_empty = '0' and (rdp9fifo_empty = '1' or (v_wait_c = 0 and v_wait_z > 0))) then
+
+                     state             <= WAITFIFOWRITE;
+                     rdpfifoZ_rd       <= '1';
+                     sdram_ena         <= '1';
+                     sdram_rnw         <= '0';
+                     sdram_dataWrite   <= rdpfifoZ_Dout(31 downto 0);
+                     sdram_be          <= x"F";
+                     sdram_Adr         <= 7x"0" & rdpfifoZ_Dout(49 downto 32) & "00";
+                     if (v_rdp9Z_cnt > 0) then v_rdp9Z_cnt := v_rdp9Z_cnt - 1; end if;
+                     if (v_wait_z > 0)    then v_wait_z    := v_wait_z - 1;    end if;
+                     if (unsigned(rdpfifoZ_Dout(49 downto 32)) = memmux_rmw_addr) then
+                        memmux_rmw_dirty <= '1';
                      end if;
 
                   elsif (rdp9fifo_empty = '0') then
@@ -262,16 +329,11 @@ begin
                      sdram_dataWrite   <= rdpfifo_Dout(31 downto 0);
                      sdram_be          <= rdpfifo_Dout(53 downto 50);
                      sdram_Adr         <= 7x"0" & rdpfifo_Dout(49 downto 32) & "00";
-
-                  elsif (rdp9fifoZ_empty = '0') then
-
-                     state             <= WAITFIFOWRITE;
-                     rdpfifoZ_rd       <= '1';
-                     sdram_ena         <= '1';
-                     sdram_rnw         <= '0';
-                     sdram_dataWrite   <= rdpfifoZ_Dout(31 downto 0);
-                     sdram_be          <= x"F";
-                     sdram_Adr         <= 7x"0" & rdpfifoZ_Dout(49 downto 32) & "00";
+                     if (v_rdp9_cnt > 0) then v_rdp9_cnt := v_rdp9_cnt - 1; end if;
+                     if (v_wait_c > 0)   then v_wait_c   := v_wait_c - 1;   end if;
+                     if (unsigned(rdpfifo_Dout(49 downto 32)) = memmux_rmw_addr) then
+                        memmux_rmw_dirty <= '1';
+                     end if;
 
                   end if;
 
@@ -356,6 +418,11 @@ begin
                   end if;
 
             end case;
+
+            rdp9_count    <= v_rdp9_cnt;
+            rdp9Z_count   <= v_rdp9Z_cnt;
+            memmux_wait_c <= v_wait_c;
+            memmux_wait_z <= v_wait_z;
          end if;
       end if;
    end process;

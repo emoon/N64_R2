@@ -319,6 +319,8 @@ architecture arch of n64top is
    signal sdramMux_granted       : tSDRAMSingle;
    signal sdramMux_done          : tSDRAMSingle;
    signal sdramMux_dataRead      : std_logic_vector(31 downto 0);
+   signal memmux_sdram9_rmw      : std_logic;
+   signal memmux_sdram9_retry    : std_logic;
    
    signal rdp9fifo_Din           : std_logic_vector(53 downto 0);
    signal rdp9fifo_Wr            : std_logic;  
@@ -372,6 +374,7 @@ architecture arch of n64top is
    signal clearRepeat            : std_logic;
    signal repeatCount            : unsigned(6 downto 0);
    signal repeatOn               : std_logic;
+   signal ebusMode               : std_logic;
    signal upperMode              : std_logic;
    
    signal bus_VI_addr            : unsigned(19 downto 0); 
@@ -876,6 +879,7 @@ begin
       clearRepeat          => clearRepeat,
       repeatCount          => repeatCount,
       repeatOn             => repeatOn,
+      ebusMode             => ebusMode,
       upperMode            => upperMode,
                            
       bus_addr             => bus_MI_addr,     
@@ -1541,6 +1545,8 @@ begin
       sdramMux_granted     => sdramMux_granted,   
       sdramMux_done        => sdramMux_done,      
       sdramMux_dataRead    => sdramMux_dataRead,
+      memmux_rmw           => memmux_sdram9_rmw,
+      memmux_rmw_retry     => memmux_sdram9_retry,
       
       romcopy_dataNew      => rdram_done(DDR3MUX_SS),   
       romcopy_dataRead     => rdram_dataRead,         
@@ -1567,6 +1573,7 @@ begin
       
       FASTBUS              => '0',
       FASTRAM              => FASTRAM,
+      RAMSIZE8             => RAMSIZE8,
       
       error                => errorMEMMUX,
       
@@ -1587,7 +1594,18 @@ begin
       rdram_writeMask      => rdram_writeMask(DDR3MUX_MEMMUX), 
       rdram_dataWrite      => rdram_dataWrite(DDR3MUX_MEMMUX), 
       rdram_done           => rdram_done(DDR3MUX_MEMMUX),      
-      rdram_dataRead       => rdram_dataRead,      
+      rdram_dataRead       => rdram_dataRead,
+
+      sdram9_request       => sdramMux_request(SDRAMMUX_MEMMUX),
+      sdram9_rnw           => sdramMux_rnw(SDRAMMUX_MEMMUX),
+      sdram9_address       => sdramMux_address(SDRAMMUX_MEMMUX),
+      sdram9_burstcount    => sdramMux_burstcount(SDRAMMUX_MEMMUX),
+      sdram9_writeMask     => sdramMux_writeMask(SDRAMMUX_MEMMUX),
+      sdram9_dataWrite     => sdramMux_dataWrite(SDRAMMUX_MEMMUX),
+      sdram9_rmw           => memmux_sdram9_rmw,
+      sdram9_rmw_retry     => memmux_sdram9_retry,
+      sdram9_done          => sdramMux_done(SDRAMMUX_MEMMUX),
+      sdram9_dataRead      => sdramMux_dataRead,
       
       bus_RDR_addr         => bus_RDR_addr,     
       bus_RDR_dataWrite    => bus_RDR_dataWrite,
@@ -1619,7 +1637,8 @@ begin
       bus_MI_dataRead      => bus_MI_dataRead,       
       bus_MI_done          => bus_MI_done,     
       repeatCount          => repeatCount,
-      repeatOn             => repeatOn,      
+      repeatOn             => repeatOn,
+      ebusMode             => ebusMode,
       
       bus_VI_addr          => bus_VI_addr,     
       bus_VI_dataWrite     => bus_VI_dataWrite,
