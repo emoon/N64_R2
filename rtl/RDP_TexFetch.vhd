@@ -182,8 +182,8 @@ architecture arch of RDP_TexFetch is
    -- convertOne (2-cycle cycle-0 filtered output -> cycle-1 YUV convert)
    signal conv1_U                : signed(8 downto 0);
    signal conv1_V                : signed(8 downto 0);
-   signal conv1_mul              : tcolor3_s19 := (others => (others => '0'));
-   signal conv1_Y_1              : unsigned(7 downto 0) := (others => '0');
+   signal conv1_is_yuv           : std_logic := '0';
+   signal conv1_mul              : tcolor3_s19;
    signal conv1_color            : tcolor3_u9;
   
    -- synthesis translate_off
@@ -944,14 +944,15 @@ begin
    tex_color_select(2) <= tex_color(0)(2) when (texmode = TEXMODE_UNFILTERED) else '0' & unsigned(filter_sum2(2)(7 downto 0));
    tex_alpha_select    <= tex_color(0)(3)(7 downto 0) when (texmode = TEXMODE_UNFILTERED) else unsigned(filter_sum2(3)(7 downto 0));  
 
-   conv1_U <= not tex_color_select(0)(7) & not tex_color_select(0)(7) & signed(tex_color_select(0)(6 downto 0))
-              when (settings_tile0_2.Tile_format = FORMAT_YUV and settings_otherModes.biLerp0 = '1') else
-              signed(tex_color_select(0));
-   conv1_V <= not tex_color_select(1)(7) & not tex_color_select(1)(7) & signed(tex_color_select(1)(6 downto 0))
-              when (settings_tile0_2.Tile_format = FORMAT_YUV and settings_otherModes.biLerp0 = '1') else
-              signed(tex_color_select(1));
+   conv1_U <= not tex_color_outnext(0)(7) & not tex_color_outnext(0)(7) & signed(tex_color_outnext(0)(6 downto 0))
+              when (conv1_is_yuv = '1') else
+              signed(tex_color_outnext(0));
+   conv1_V <= not tex_color_outnext(1)(7) & not tex_color_outnext(1)(7) & signed(tex_color_outnext(1)(6 downto 0))
+              when (conv1_is_yuv = '1') else
+              signed(tex_color_outnext(1));
 
-   conv1_color <= yuv_finish(conv1_mul, conv1_Y_1);
+   conv1_mul   <= yuv_mul(conv1_U, conv1_V, settings_Convert);
+   conv1_color <= yuv_finish(conv1_mul, tex_color_outnext(2)(7 downto 0));
    
    process (clk1x)
    begin
@@ -966,8 +967,11 @@ begin
             tex_color_outnext(2) <= tex_color_select(2);
             tex_alpha_outnext    <= tex_alpha_select;
 
-            conv1_mul <= yuv_mul(conv1_U, conv1_V, settings_Convert);
-            conv1_Y_1 <= tex_color_select(2)(7 downto 0);
+            if (settings_tile0_2.Tile_format = FORMAT_YUV and settings_otherModes.biLerp0 = '1') then
+               conv1_is_yuv <= '1';
+            else
+               conv1_is_yuv <= '0';
+            end if;
             
             if (mode2 = '1') then
                tex2_color_outnext(0) <= tex_color_next2(0);
@@ -1002,12 +1006,12 @@ begin
                tex_color_outnext2(0) <= conv1_color(0);
                tex_color_outnext2(1) <= conv1_color(1);
                tex_color_outnext2(2) <= conv1_color(2);
-               tex_alpha_outnext2    <= conv1_Y_1;
+               tex_alpha_outnext2    <= tex_color_outnext(2)(7 downto 0);
 
                tex2_color_outnext(0) <= conv1_color(0);
                tex2_color_outnext(1) <= conv1_color(1);
                tex2_color_outnext(2) <= conv1_color(2);
-               tex2_alpha_outnext    <= conv1_Y_1;
+               tex2_alpha_outnext    <= tex_color_outnext(2)(7 downto 0);
             else
                tex_color_outnext2(0) <= tex_color_next2(0);
                tex_color_outnext2(1) <= tex_color_next2(1);
