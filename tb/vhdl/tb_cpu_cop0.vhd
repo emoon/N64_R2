@@ -41,6 +41,7 @@ architecture sim of tb_cpu_cop0 is
 
    signal clk93                   : std_logic := '0';
    signal stall                   : unsigned(4 downto 0) := (others => '0');
+   signal stall4Masked            : unsigned(4 downto 0) := (others => '0');
    signal executeNew              : std_logic := '0';
    signal reset                   : std_logic := '1';
 
@@ -96,6 +97,7 @@ architecture sim of tb_cpu_cop0 is
    signal TLB_instrAddrOutLookup  : unsigned(31 downto 0);
 
    signal irqTrigger              : std_logic;
+   signal decode_irq              : std_logic := '0';
    signal watchTrigger            : std_logic;
    signal decode_watch            : std_logic := '0';
    signal watchCheckAddr          : unsigned(28 downto 0) := (others => '0');
@@ -121,7 +123,7 @@ begin
          clk93                   => clk93,
          ce                      => '1',
          stall                   => stall,
-         stall4Masked            => (others => '0'),
+         stall4Masked            => stall4Masked,
          executeNew              => executeNew,
          reset                   => reset,
          preNMI                  => '0',
@@ -133,7 +135,7 @@ begin
          irqRequest              => '0',
          irqCartRequest          => '0',
          irqTrigger              => irqTrigger,
-         decode_irq              => '0',
+         decode_irq              => decode_irq,
          watchTrigger            => watchTrigger,
          decode_watch            => decode_watch,
          watchCheckAddr          => watchCheckAddr,
@@ -231,6 +233,7 @@ begin
       procedure reset_dut is
       begin
          stall                   <= (others => '0');
+         stall4Masked            <= (others => '0');
          executeNew              <= '0';
          eret                    <= '0';
          fetchAdEL               <= '0';
@@ -258,6 +261,7 @@ begin
          TLB_dataIsWrite         <= '0';
          TLB_dataWatchEnable     <= '1';
          TLB_dataAddrIn          <= (others => '0');
+         decode_irq              <= '0';
          decode_watch            <= '0';
          watchCheckAddr          <= (others => '0');
          watchCheckRead          <= '0';
@@ -407,6 +411,25 @@ begin
          check_bit(label_str, actual(15), expected);
       end procedure;
 
+      procedure drive_cop0_write(
+         idx : natural;
+         val : unsigned(63 downto 0)
+      ) is
+      begin
+         executeNew  <= '1';
+         writeEnable <= '1';
+         regIndex    <= to_unsigned(idx, 5);
+         writeValue  <= val;
+         settle;
+      end procedure;
+
+      procedure clear_cop0_write is
+      begin
+         executeNew  <= '0';
+         writeEnable <= '0';
+         settle;
+      end procedure;
+
       procedure trigger_stage3_exc(
          code      : unsigned(3 downto 0);
          old1      : unsigned(63 downto 0);
@@ -531,6 +554,7 @@ begin
       variable probe_ok : boolean;
       variable cval     : unsigned(31 downto 0);
       variable cnext    : unsigned(31 downto 0);
+      variable sw_mask  : unsigned(63 downto 0);
    begin
       -- =======================================================================
       -- Group 1 (#12): Nested exceptions while Status.EXL = 1 preserve EPC and
@@ -1466,6 +1490,172 @@ begin
       cop0_write(REG_COUNT,   x"00000000_00000010");
       check_cop0("G12e Count overwritten to 0x10", REG_COUNT, x"00000000_00000010");
       check_ip7("G12e simultaneous MTC0 Count does not fire Compare=0x201", '0');
+
+      -- =======================================================================
+      -- Group 13 (#62): SoftwareInterrupt1 (Cause.IP0 / Cause.IP1) write-to-take
+      -- hazard timing and Stage-4 COP0 write forwarding into irqTrigger.
+      -- =======================================================================
+      reset_dut;
+
+      -- 13a. Stage-4 MTC0 Cause forwarding for IP0 (0x100), IP1 (0x200), and IP0|IP1 (0x300):
+      --      irqTrigger asserts on the committing Stage-4 cycle (so Stage 2 interrupts the
+      --      2nd instruction after MTC0 Cause, matching VR4300i silicon), respects IM0/IM1
+      --      and IE/EXL/ERL masking, and is gated on cop0WriteActive.
+      for sw_bit in 0 to 1 loop
+         sw_mask := shift_left(to_unsigned(16#100#, 64), sw_bit);
+         cop0_write(REG_CAUSE,  x"00000000_00000000");
+         cop0_write(REG_STATUS, x"00000000_24000001" or sw_mask); -- matching IM + IE
+         check_bit("G13a pre-write irqTrigger=0 sw=" & integer'image(sw_bit), irqTrigger, '0');
+
+         -- Drive Stage-4 MTC0 Cause (not yet clocked): irqTrigger must assert immediately
+         drive_cop0_write(REG_CAUSE, sw_mask);
+         check_bit("G13a Stage-4 forwarding irqTrigger=1 sw=" & integer'image(sw_bit), irqTrigger, '1');
+
+         -- Gating checks: executeNew=0 or stall4Masked/=0 must suppress forwarding
+         executeNew <= '0';
+         settle;
+         check_bit("G13a executeNew=0 suppresses forwarding sw=" & integer'image(sw_bit), irqTrigger, '0');
+         executeNew   <= '1';
+         stall4Masked <= "00001";
+         settle;
+         check_bit("G13a stall4Masked/=0 suppresses forwarding sw=" & integer'image(sw_bit), irqTrigger, '0');
+         stall4Masked <= (others => '0');
+         settle;
+         check_bit("G13a restored active write irqTrigger=1 sw=" & integer'image(sw_bit), irqTrigger, '1');
+
+         -- Commit write while Stage 2 latches decode_irq for addr0 (2nd instruction after MTC0)
+         tick;
+         clear_cop0_write;
+         pcOld1     <= x"FFFFFFFF_80004048";
+         decode_irq <= '1';
+         tick; -- cpu_cop0 accepts decode_irq -> exception=1, EXL=1, ExcCode=0
+         decode_irq <= '0';
+         check_bit("G13a exception raised on addr0 sw=" & integer'image(sw_bit), exception, '1');
+         tick; -- commits EPC=addr0, Cause.BD=0
+         settle;
+         check_cop0("G13a EPC=addr0 sw=" & integer'image(sw_bit), REG_EPC, x"FFFFFFFF_80004048");
+         cop0_read(REG_CAUSE, rval);
+         check_u("G13a Cause.ExcCode=Int(0) sw=" & integer'image(sw_bit), rval(6 downto 2), "00000");
+         check_u("G13a Cause.IP preserved sw=" & integer'image(sw_bit), rval(9 downto 8), sw_mask(9 downto 8));
+         check_bit("G13a Cause.BD=0 sw=" & integer'image(sw_bit), rval(31), '0');
+         cop0_read(REG_STATUS, rval);
+         check_bit("G13a Status.EXL=1 sw=" & integer'image(sw_bit), rval(1), '1');
+
+         -- 13b. Back-to-back Stage-4 enable-then-disable forwarding (mtc0 fire, $13; mtc0 dontfire, $13):
+         --      Unit-level check of cpu_cop0's two consecutive Stage-4 writes with decode_irq held 0
+         --      (modeling cpu.vhd suppressing Stage-2 IRQ sampling on cycle 0 while dontfire is in
+         --      Stage 3). On cycle 1, dontfire moves directly into Stage 4 and its forwarded write
+         --      must drop irqTrigger=0 before the clock edge so no exception/EPC update occurs.
+         cop0_write(REG_CAUSE,  x"00000000_00000000");
+         cop0_write(REG_EPC,    x"FFFFFFFF_80005550");
+         cop0_write(REG_STATUS, x"00000000_24000001" or sw_mask);
+         check_bit("G13b pre-fire irqTrigger=0 sw=" & integer'image(sw_bit), irqTrigger, '0');
+         drive_cop0_write(REG_CAUSE, sw_mask); -- Cycle 0: fire in Stage 4 (decode_irq held 0)
+         check_bit("G13b fire-cycle irqTrigger=1 sw=" & integer'image(sw_bit), irqTrigger, '1');
+         tick; -- commits Cause.IP <= sw_mask with decode_irq=0
+         drive_cop0_write(REG_CAUSE, x"00000000_00000000"); -- Cycle 1: dontfire immediately in Stage 4
+         check_bit("G13b back-to-back clear drops irqTrigger=0 sw=" & integer'image(sw_bit), irqTrigger, '0');
+         tick; -- commits Cause.IP <= 0 with decode_irq=0
+         clear_cop0_write;
+         check_bit("G13b no exception raised sw=" & integer'image(sw_bit), exception, '0');
+         check_bit("G13b post-clear irqTrigger=0 sw=" & integer'image(sw_bit), irqTrigger, '0');
+         check_cop0("G13b EPC untouched sw=" & integer'image(sw_bit), REG_EPC, x"FFFFFFFF_80005550");
+         cop0_read(REG_STATUS, rval);
+         check_bit("G13b Status.EXL stays 0 sw=" & integer'image(sw_bit), rval(1), '0');
+         cop0_read(REG_CAUSE, rval);
+         check_u("G13b Cause.IP cleared sw=" & integer'image(sw_bit), rval(9 downto 8), "00");
+      end loop;
+
+      -- Cross-masking & Status gating checks (IM0 vs IP1, IM1 vs IP0, IE=0, EXL=1, ERL=1, exceptionStage1=1)
+      cop0_write(REG_CAUSE,  x"00000000_00000000");
+      cop0_write(REG_STATUS, x"00000000_24000101"); -- IM0=1, IM1=0, IE=1
+      drive_cop0_write(REG_CAUSE, x"00000000_00000200"); -- IP1=1 (masked)
+      check_bit("G13a IP1 masked by IM0-only keeps irqTrigger=0", irqTrigger, '0');
+      drive_cop0_write(REG_CAUSE, x"00000000_00000300"); -- IP0|IP1 (IP0 unmasked)
+      check_bit("G13a IP0|IP1 with IM0=1 asserts irqTrigger=1", irqTrigger, '1');
+      clear_cop0_write;
+
+      cop0_write(REG_STATUS, x"00000000_24000201"); -- IM0=0, IM1=1, IE=1
+      drive_cop0_write(REG_CAUSE, x"00000000_00000100"); -- IP0=1 (masked)
+      check_bit("G13a IP0 masked by IM1-only keeps irqTrigger=0", irqTrigger, '0');
+      drive_cop0_write(REG_CAUSE, x"00000000_00000300"); -- IP0|IP1 (IP1 unmasked)
+      check_bit("G13a IP0|IP1 with IM1=1 asserts irqTrigger=1", irqTrigger, '1');
+      clear_cop0_write;
+
+      cop0_write(REG_STATUS, x"00000000_24000300"); -- IE=0
+      drive_cop0_write(REG_CAUSE, x"00000000_00000300");
+      check_bit("G13a IE=0 suppresses forwarded SWI", irqTrigger, '0');
+      clear_cop0_write;
+
+      cop0_write(REG_STATUS, x"00000000_24000303"); -- EXL=1
+      drive_cop0_write(REG_CAUSE, x"00000000_00000300");
+      check_bit("G13a EXL=1 suppresses forwarded SWI", irqTrigger, '0');
+      clear_cop0_write;
+
+      cop0_write(REG_STATUS, x"00000000_24000305"); -- ERL=1
+      drive_cop0_write(REG_CAUSE, x"00000000_00000300");
+      check_bit("G13a ERL=1 suppresses forwarded SWI", irqTrigger, '0');
+      clear_cop0_write;
+
+      -- exceptionStage1=1 suppresses forwarded SWI
+      cop0_write(REG_STATUS, x"00000000_24000301"); -- IE=1, IM0=1, IM1=1
+      fetchAdEL       <= '1';
+      fetchPC         <= x"FFFFFFFF_80000002";
+      TLB_instrAddrIn <= x"FFFFFFFF_80000002";
+      tick;
+      fetchAdEL       <= '0';
+      settle;
+      check_bit("G13a exceptionStage1=1 latched", exceptionStage1, '1');
+      drive_cop0_write(REG_CAUSE, x"00000000_00000300");
+      check_bit("G13a exceptionStage1=1 suppresses forwarded SWI", irqTrigger, '0');
+      clear_cop0_write;
+      stage1Cancel <= '1';
+      tick;
+      stage1Cancel <= '0';
+      tick;
+
+      -- 13c. Stage-4 MTC0 Status & MTC0 Compare forwarding, plus unrelated MTC0 transparency
+      -- Masked/disabled IP1 -> MTC0 Status enabling IM1+IE asserts irqTrigger on the write cycle
+      cop0_write(REG_STATUS, x"00000000_24000001"); -- IE=1, IM1=0
+      cop0_write(REG_CAUSE,  x"00000000_00000200"); -- IP1=1 (masked)
+      check_bit("G13c masked IP1 keeps irqTrigger=0", irqTrigger, '0');
+      drive_cop0_write(REG_STATUS, x"00000000_24000201"); -- unmask IM1=1
+      check_bit("G13c Stage-4 MTC0 Status unmask asserts irqTrigger=1", irqTrigger, '1');
+      tick;
+      clear_cop0_write;
+      check_bit("G13c post-unmask irqTrigger=1", irqTrigger, '1');
+
+      -- Unrelated Stage-4 MTC0 (e.g. EPC) must NOT mask an already-pending SWI
+      drive_cop0_write(REG_EPC, x"FFFFFFFF_80009000");
+      check_bit("G13c unrelated MTC0 EPC keeps irqTrigger=1", irqTrigger, '1');
+      clear_cop0_write;
+
+      -- Pending IP1 -> Stage-4 MTC0 Status disabling IE, setting EXL, setting ERL, or masking IM1
+      -- must immediately drop irqTrigger=0 on the write cycle
+      drive_cop0_write(REG_STATUS, x"00000000_24000200"); -- IE=0
+      check_bit("G13c Stage-4 MTC0 Status IE=0 drops irqTrigger=0", irqTrigger, '0');
+      drive_cop0_write(REG_STATUS, x"00000000_24000203"); -- EXL=1
+      check_bit("G13c Stage-4 MTC0 Status EXL=1 drops irqTrigger=0", irqTrigger, '0');
+      drive_cop0_write(REG_STATUS, x"00000000_24000205"); -- ERL=1
+      check_bit("G13c Stage-4 MTC0 Status ERL=1 drops irqTrigger=0", irqTrigger, '0');
+      drive_cop0_write(REG_STATUS, x"00000000_24000001"); -- IM1=0
+      check_bit("G13c Stage-4 MTC0 Status IM1=0 drops irqTrigger=0", irqTrigger, '0');
+      clear_cop0_write;
+
+      -- Pending IP7 (Compare match) -> Stage-4 MTC0 Compare immediately drops irqTrigger=0
+      cop0_write(REG_CAUSE,   x"00000000_00000000");
+      cop0_write(REG_STATUS,  x"00000000_00008001"); -- IM7=1, IE=1
+      cop0_write(REG_COMPARE, x"00000000_00000301");
+      cop0_write(REG_COUNT,   x"00000000_00000300");
+      tick; -- freeze
+      tick; -- 0x300.1
+      tick; -- 0x301.0 -> IP7=1
+      check_bit("G13c Compare match asserts irqTrigger=1", irqTrigger, '1');
+      drive_cop0_write(REG_COMPARE, x"00000000_00000400");
+      check_bit("G13c Stage-4 MTC0 Compare clears irqTrigger=0 immediately", irqTrigger, '0');
+      tick;
+      clear_cop0_write;
+      check_bit("G13c post-Compare-write irqTrigger=0", irqTrigger, '0');
 
       report "tb_cpu_cop0: ALL TESTS PASSED" severity note;
       wait;

@@ -235,6 +235,7 @@ architecture arch of cpu_cop0 is
    signal nextEPC_1                       : unsigned(63 downto 0) := (others => '0');
    signal isDelaySlot_1                   : std_logic := '0';
    
+   signal cop0WriteActive                 : std_logic;
    signal cop0Written6                    : std_logic := '0';
    signal cop0Written9                    : std_logic := '0';
    signal cop0FirstWrite9                 : std_logic := '0';
@@ -433,19 +434,49 @@ begin
 
    TLB_dataStall     <= TLB_dataStall_i;
 
+   cop0WriteActive <= '1' when (exception = '0' and stall4Masked = 0 and executeNew = '1' and writeEnable = '1') else '0';
+
    watchTrigger <= '1' when (watchPending = '1' and COP0_12_SR_exceptionLevel = '0' and COP0_12_SR_errorLevel = '0' and
                              exceptionStage1 = '0' and writeEnable = '0' and eret = '0') else '0';
 
+   -- Forward a committing Stage-4 MTC0/DMTC0 write to Compare/Status/Cause so Stage-2
+   -- interrupt sampling sees VR4300i write-to-take hazard timing (2nd instruction after MTC0).
    process (all)
+      variable v_ie  : std_logic;
+      variable v_exl : std_logic;
+      variable v_erl : std_logic;
+      variable v_im  : unsigned(7 downto 0);
+      variable v_ip  : unsigned(7 downto 0);
    begin
-   
+      v_ie  := COP0_12_SR_interruptEnable;
+      v_exl := COP0_12_SR_exceptionLevel;
+      v_erl := COP0_12_SR_errorLevel;
+      v_im  := COP0_12_SR_interruptMask;
+      v_ip  := COP0_13_CAUSE_interruptPending;
+
+      if (cop0WriteActive = '1') then
+         case (to_integer(regIndex)) is
+            when 11 =>
+               v_ip(7) := '0';
+            when 12 =>
+               v_ie  := writeValue(0);
+               v_exl := writeValue(1);
+               v_erl := writeValue(2);
+               v_im  := writeValue(15 downto 8);
+            when 13 =>
+               v_ip(1 downto 0) := writeValue(9 downto 8);
+            when others =>
+               null;
+         end case;
+      end if;
+
       irqTrigger <= '0';
-      if (COP0_12_SR_interruptEnable = '1' and COP0_12_SR_exceptionLevel = '0' and COP0_12_SR_errorLevel = '0' and exceptionStage1 = '0' and writeEnable = '0') then
-         if ((COP0_12_SR_interruptMask and COP0_13_CAUSE_interruptPending) > 0) then
+      if (v_ie = '1' and v_exl = '0' and v_erl = '0' and exceptionStage1 = '0') then
+         if ((v_im and v_ip) > 0) then
             irqTrigger <= '1';
          end if;
       end if;
-            
+
    end process;
    
    
@@ -570,7 +601,6 @@ begin
       variable stage3Exc    : std_logic;
       variable v_matchFound : std_logic;
       variable v_matchIndex : unsigned(4 downto 0);
-      variable v_cop0Write  : boolean;
       variable v_nextCount  : unsigned(32 downto 0);
    begin
       if (rising_edge(clk93)) then
@@ -743,9 +773,7 @@ begin
             end if;
 
             -- count (single Compare check per Count tick, suppressed on simultaneous MTC0 Count)
-            v_cop0Write := (exception = '0' and stall4Masked = 0 and executeNew = '1' and writeEnable = '1');
-
-            if (not (v_cop0Write and regIndex = 9)) then
+            if (not (cop0WriteActive = '1' and regIndex = 9)) then
                if (cop0Written9 = '0') then
                   v_nextCount  := COP0_9_COUNT + 1;
                   COP0_9_COUNT <= v_nextCount;
@@ -798,8 +826,7 @@ begin
                   when others => null;
                end case;
          
-            elsif (stall4Masked = 0 and executeNew = '1') then
-               if (writeEnable = '1') then
+            elsif (cop0WriteActive = '1') then
                
                   COP0_LATCH <= writeValue;
                   
@@ -897,10 +924,8 @@ begin
                      when others => null;   
                         
                   end case;
-                     
-               end if; -- write enable
                
-            end if; -- stall
+            end if; -- cop0WriteActive
 
             -- eret clears ERL (if set) else EXL when leaving stage 3 so target fetch and instruction see post-ERET mode immediately
             if (eret = '1') then
@@ -1134,7 +1159,7 @@ begin
                      
                   -- Best-effort background duplicate scan (preempted without resuming on new TLB ops/requests/EntryHi writes)
                   elsif (TLBState = TLBCHECKDUP) then
-                     if (COP0_12_SR_tlbShutdown = '1' or TLB_InstrClearEna = '1' or (v_cop0Write and regIndex = 10)) then
+                     if (COP0_12_SR_tlbShutdown = '1' or TLB_InstrClearEna = '1' or (cop0WriteActive = '1' and regIndex = 10)) then
                         TLBState <= TLBIDLE;
                      else
                         TLB_readAddr <= TLB_readAddr + 1;
