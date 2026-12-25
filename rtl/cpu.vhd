@@ -583,6 +583,8 @@ architecture arch of cpu is
    signal decRequiresFPUreg1           : std_logic; 
    signal decRequiresFPUreg2           : std_logic;
    signal decFPUForwardUse             : std_logic;
+   signal decUsesGPR1                  : std_logic;
+   signal decUsesGPR2                  : std_logic;
             
    -- stage 3   
    signal value2_muxedSigned           : unsigned(63 downto 0);
@@ -1566,6 +1568,52 @@ begin
    decFPUForwardUse <= (decodeFPUCommandEnable or decodeFPUTransferEnable) when (decRequiresFPUreg1 = '1' and decodeFPUTarget(4 downto 1) = decFPUSource1(4 downto 1)) else
                        (decodeFPUCommandEnable or decodeFPUTransferEnable) when (decRequiresFPUreg2 = '1' and decodeFPUTarget(4 downto 1) = decFPUSource2(4 downto 1)) else
                        '0';
+
+   -- Decode whether the Stage-1 instruction actually reads GPR rs (decSource1) / rt (decSource2)
+   process (decOP, decFunct, decSource1)
+   begin
+      decUsesGPR1 <= '0';
+      decUsesGPR2 <= '0';
+
+      case (to_integer(decOP)) is
+         when 16#00# => -- SPECIAL
+            case (to_integer(decFunct)) is
+               when 16#00# | 16#02# | 16#03# |
+                    16#38# | 16#3A# | 16#3B# | 16#3C# | 16#3E# | 16#3F# =>
+                  decUsesGPR2 <= '1';
+               when 16#08# | 16#09# | 16#11# | 16#13# =>
+                  decUsesGPR1 <= '1';
+               when 16#04# | 16#06# | 16#07# | 16#14# | 16#16# | 16#17# |
+                    16#18# to 16#27# | 16#2A# to 16#34# | 16#36# =>
+                  decUsesGPR1 <= '1';
+                  decUsesGPR2 <= '1';
+               when others => null;
+            end case;
+
+         when 16#01# | 16#06# | 16#07# | 16#08# to 16#0E# | 16#16# to 16#19# |
+              16#20# | 16#21# | 16#23# | 16#24# | 16#25# | 16#27# |
+              16#2F# | 16#30# | 16#31# | 16#34# | 16#35# | 16#37# | 16#39# | 16#3D# =>
+            decUsesGPR1 <= '1';
+
+         when 16#04# | 16#05# | 16#14# | 16#15# |
+              16#1A# | 16#1B# | 16#22# | 16#26# |
+              16#28# to 16#2E# | 16#38# | 16#3C# | 16#3F# =>
+            decUsesGPR1 <= '1';
+            decUsesGPR2 <= '1';
+
+         when 16#10# => -- COP0 (MTC0/DMTC0 read rt; rs is subopcode)
+            if (decSource1 = 4 or decSource1 = 5) then
+               decUsesGPR2 <= '1';
+            end if;
+
+         when 16#11# | 16#12# => -- COP1/COP2 (MTC/DMTC/CTC read rt; rs is subopcode)
+            if (decSource1 = 4 or decSource1 = 5 or decSource1 = 6) then
+               decUsesGPR2 <= '1';
+            end if;
+
+         when others => null;
+      end case;
+   end process;
 
    ops64Enable <= '1' when (privilegeMode = "00" or bit64region = '1') else '0';
 
@@ -2910,8 +2958,10 @@ begin
                   end if;
                end if;
                
-               if (executeStallFromMEM = '1') then               
-                  if (executeMemReadEnable = '1' and executeCOP1ReadEnable = '0') then
+               if (executeStallFromMEM = '1') then
+                  if (executeCOP0ReadEnable = '1' and stall4Masked = 0) then
+                     stall3 <= '0';
+                  elsif (executeMemReadEnable = '1' and executeCOP1ReadEnable = '0') then
                      if (executeMemUseCache = '1') then
                         if (datacache_readdone = '1') then
                            stall3 <= '0';
@@ -3194,7 +3244,10 @@ begin
                      
                      if ((stage3_mem_exc = '0' and (decodeMemReadEnable = '1' or decodeCacheEnable = '1' or
                           (stage1_fetch_miss = '1' and stage3_cached_store = '1'))) or
-                         decodeCOP0ReadEnable = '1' or decodeCOP2ReadEnable = '1') then
+                         (decodeCOP0ReadEnable = '1' and decodeTarget > 0 and fetchReady = '1' and
+                          ((decUsesGPR1 = '1' and decSource1 = decodeTarget) or
+                           (decUsesGPR2 = '1' and decSource2 = decodeTarget))) or
+                         decodeCOP2ReadEnable = '1') then
                         stall3              <= '1';
                         executeStallFromMEM <= '1';
                      end if;
@@ -3446,12 +3499,13 @@ begin
                   writeback_fifoStall          <= '0';
                   
                   -- check if last command must be forwarded
-                  if (resultWriteEnable = '1' and stall = 0) then
+                  if ((resultWriteEnable = '1' or executeCOP0ReadEnable = '1') and stall = 0) then
                      if (decSource1 > 0 and resultTarget = decSource1) then writebackForwardValue1 <= '1'; end if;
                      if (decSource2 > 0 and resultTarget = decSource2) then writebackForwardValue2 <= '1'; end if;
                   end if;
                   
-                  if (executeMemReadEnable = '1' and executeCOP1ReadEnable = '0') then
+                  if ((executeMemReadEnable = '1' and executeCOP1ReadEnable = '0') or
+                      (executeCOP0ReadEnable = '1' and stall /= 0)) then
                      if (decodeSource1 > 0 and resultTarget = decodeSource1) then writebackForwardValue1 <= '1'; end if;
                      if (decodeSource2 > 0 and resultTarget = decodeSource2) then writebackForwardValue2 <= '1'; end if;
                   end if;

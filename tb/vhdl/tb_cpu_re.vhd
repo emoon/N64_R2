@@ -274,6 +274,31 @@ architecture sim of tb_cpu_re is
       return mips_i(16#04#, rs, rt, off);
    end function;
 
+   function mips_bne(rs, rt : natural; off : integer) return unsigned is
+   begin
+      return mips_i(16#05#, rs, rt, unsigned(to_signed(off, 16)));
+   end function;
+
+   function mips_addu(rd, rs, rt : natural) return unsigned is
+   begin
+      return "000000" & to_unsigned(rs, 5) & to_unsigned(rt, 5) & to_unsigned(rd, 5) & "00000" & "100001";
+   end function;
+
+   function mips_srl(rd, rt, sa : natural) return unsigned is
+   begin
+      return "000000" & "00000" & to_unsigned(rt, 5) & to_unsigned(rd, 5) & to_unsigned(sa, 5) & "000010";
+   end function;
+
+   function mips_mult(rs, rt : natural) return unsigned is
+   begin
+      return "000000" & to_unsigned(rs, 5) & to_unsigned(rt, 5) & 10x"0" & "011000";
+   end function;
+
+   function mips_mfc0(rt, rd : natural) return unsigned is
+   begin
+      return "010000" & "00000" & to_unsigned(rt, 5) & to_unsigned(rd, 5) & 11x"0";
+   end function;
+
    function mips_dmfc0(rt, rd : natural) return unsigned is
    begin
       return "010000" & "00001" & to_unsigned(rt, 5) & to_unsigned(rd, 5) & 11x"0";
@@ -865,6 +890,7 @@ begin
 
       variable prog       : u32_arr_t(0 to 63);
       variable plen       : natural := 0;
+      variable loop_idx   : natural := 0;
       variable base_va    : unsigned(31 downto 0);
       variable base_pa    : natural;
       variable wb_va      : unsigned(31 downto 0);
@@ -1491,6 +1517,138 @@ begin
          check_u("G10 savestate EPC cached=" & integer'image(cached),
                  ram_read_dword_be(MAILBOX_PA + MB_EPC)(31 downto 0), ss_pc + 8);
       end loop;
+
+      -- =======================================================================
+      -- G11 (#59): CPU-level cached KSEG0 COP0 MFC0 interlock & forwarding
+      --   11a. MTC0 Count=V + 6 distinct MFC0 Count -> V,V,V,V+1,V+1,V+2;
+      --        reused dest ($14,$15,$15,$16), non-RAW MTC0 (rs=4), and LUI (rt=dest)
+      --        must NOT insert false stalls.
+      --   11b. Immediate RAW consumer (rs, rt, SW, LWL) stalls 1 cycle and forwards;
+      --        1-away consumer forwards across normal ALU, LW stall, and MULT stall.
+      -- =======================================================================
+      init_pages;
+      emit(mips_lui(1, x"A000"));  -- uncached output base (+0x7000)
+      emit(mips_ori(2, 0, x"1000"));
+      emit(mips_ori(3, 0, x"0002")); -- 2 iterations so iteration 2 runs hot from I-cache
+      loop_idx := plen;
+      emit(MIPS_NOP);
+      emit(mips_mtc0(2, 9));       -- Count <= 0x1000
+      emit(mips_mfc0(8,  9));      -- out0 = 0x1000
+      emit(mips_mfc0(9,  9));      -- out1 = 0x1000
+      emit(mips_mfc0(10, 9));      -- out2 = 0x1000
+      emit(mips_mfc0(11, 9));      -- out3 = 0x1001
+      emit(mips_mfc0(12, 9));      -- out4 = 0x1001
+      emit(mips_mfc0(13, 9));      -- out5 = 0x1002
+      -- Reused destination ($14, $15, $15, $16): no false stall between $15 writes
+      emit(mips_mtc0(2, 9));
+      emit(mips_mfc0(14, 9));      -- 0x1000
+      emit(mips_mfc0(15, 9));      -- 0x1000
+      emit(mips_mfc0(15, 9));      -- 0x1000 (would be 0x1001 if false stall)
+      emit(mips_mfc0(16, 9));      -- 0x1001
+      -- Non-RAW COP0 rs=4 selector (mfc0 $4, Count; mtc0 $2, Compare; mfc0 $17, Count)
+      emit(mips_mtc0(2, 9));
+      emit(mips_mfc0(4,  9));      -- T+1: 0x1000
+      emit(mips_mtc0(2, 11));      -- T+2: rs=4 is MTC0 subopcode, NOT GPR $4
+      emit(mips_mfc0(17, 9));      -- T+3: 0x1000 (would be 0x1001 if false stall)
+      -- Non-RAW LUI rt=dest (mfc0 $18, Count; lui $18, 0x1234; mfc0 $19, Count)
+      emit(mips_mtc0(2, 9));
+      emit(mips_mfc0(18, 9));      -- T+1: 0x1000
+      emit(mips_lui(18, x"1234")); -- T+2: writes $18 without reading $18
+      emit(mips_mfc0(19, 9));      -- T+3: 0x1000 (would be 0x1001 if false stall)
+      emit(mips_addiu(3, 3, x"FFFF"));
+      emit(mips_bne(3, 0, integer(loop_idx) - integer(plen) - 1));
+      emit(MIPS_NOP);
+      emit(mips_i(16#2B#, 1,  8, to_unsigned(DATA_UNCACHED_PA +  0, 16)));
+      emit(mips_i(16#2B#, 1,  9, to_unsigned(DATA_UNCACHED_PA +  4, 16)));
+      emit(mips_i(16#2B#, 1, 10, to_unsigned(DATA_UNCACHED_PA +  8, 16)));
+      emit(mips_i(16#2B#, 1, 11, to_unsigned(DATA_UNCACHED_PA + 12, 16)));
+      emit(mips_i(16#2B#, 1, 12, to_unsigned(DATA_UNCACHED_PA + 16, 16)));
+      emit(mips_i(16#2B#, 1, 13, to_unsigned(DATA_UNCACHED_PA + 20, 16)));
+      emit(mips_i(16#2B#, 1, 14, to_unsigned(DATA_UNCACHED_PA + 24, 16)));
+      emit(mips_i(16#2B#, 1, 15, to_unsigned(DATA_UNCACHED_PA + 28, 16)));
+      emit(mips_i(16#2B#, 1, 16, to_unsigned(DATA_UNCACHED_PA + 32, 16)));
+      emit(mips_i(16#2B#, 1, 17, to_unsigned(DATA_UNCACHED_PA + 36, 16)));
+      emit(mips_i(16#2B#, 1, 18, to_unsigned(DATA_UNCACHED_PA + 40, 16)));
+      emit(mips_i(16#2B#, 1, 19, to_unsigned(DATA_UNCACHED_PA + 44, 16)));
+      emit(MIPS_SYSCALL);
+      load_prog(CODE_CACHED_PA, false);
+
+      run_case("G11a MFC0 Count cadence & non-RAW",
+               x"8000" & to_unsigned(CODE_CACHED_PA, 16), SR_CU0 or SR_EXL);
+      check_u("G11a out0=0x1000",     ram_read_word_be(DATA_UNCACHED_PA +  0), x"00001000");
+      check_u("G11a out1=0x1000",     ram_read_word_be(DATA_UNCACHED_PA +  4), x"00001000");
+      check_u("G11a out2=0x1000",     ram_read_word_be(DATA_UNCACHED_PA +  8), x"00001000");
+      check_u("G11a out3=0x1001",     ram_read_word_be(DATA_UNCACHED_PA + 12), x"00001001");
+      check_u("G11a out4=0x1001",     ram_read_word_be(DATA_UNCACHED_PA + 16), x"00001001");
+      check_u("G11a out5=0x1002",     ram_read_word_be(DATA_UNCACHED_PA + 20), x"00001002");
+      check_u("G11a reused $14",      ram_read_word_be(DATA_UNCACHED_PA + 24), x"00001000");
+      check_u("G11a reused $15",      ram_read_word_be(DATA_UNCACHED_PA + 28), x"00001000");
+      check_u("G11a reused $16",      ram_read_word_be(DATA_UNCACHED_PA + 32), x"00001001");
+      check_u("G11a non-RAW MTC0",    ram_read_word_be(DATA_UNCACHED_PA + 36), x"00001000");
+      check_u("G11a LUI overwrote",   ram_read_word_be(DATA_UNCACHED_PA + 40), x"12340000");
+      check_u("G11a non-RAW LUI",     ram_read_word_be(DATA_UNCACHED_PA + 44), x"00001000");
+
+      -- G11b: Immediate RAW consumer (rs, rt, SW, LWL) + 1-cycle stall cadence +
+      --       1-away consumer across normal ALU, LW stall, and MULT stall.
+      init_pages;
+      ram_write_word_be(DATA_UNCACHED_PA + 64, x"11223344");
+      emit(mips_lui(1, x"A000"));
+      emit(mips_ori(2, 0, x"0015")); -- Wired = 0x15
+      emit(mips_ori(3, 0, x"0240")); -- Compare = 0x0240
+      emit(mips_ori(4, 0, x"2000")); -- Count seed = 0x2000
+      emit(mips_ori(5, 0, x"0002")); -- 2 iterations (hot I-cache)
+      emit(mips_mtc0(2, 6));
+      emit(mips_mtc0(3, 11));
+      emit(MIPS_NOP);
+      emit(MIPS_NOP);
+      loop_idx := plen;
+      -- Immediate rs consumer + cadence check (1-cycle RAW stall pushes 2nd MFC0 to T+4 = 0x2001)
+      emit(mips_mtc0(4, 9));
+      emit(mips_mfc0(8, 9));         -- T+1: 0x2000
+      emit(mips_addu(9, 8, 0));      -- T+2 stall, T+3 exec: $9 = 0x2000 (rs RAW)
+      emit(mips_mfc0(10, 9));        -- T+4: 0x2001 (would be 0x2000 without 1-cyc RAW stall)
+      -- Immediate rt consumer (SRL), SW rt consumer, LWL rt merge consumer
+      -- Each MFC0 loads a different value into $8 than its prior value so stale data fails
+      emit(mips_mfc0(8, 11));        -- $8 = 0x0240 (was 0x2000)
+      emit(mips_srl(11, 8, 4));      -- rt RAW: $11 = 0x0024
+      emit(mips_mfc0(8, 6));         -- $8 = 0x0015 (was 0x0240)
+      emit(mips_i(16#2B#, 1, 8, to_unsigned(DATA_UNCACHED_PA + 12, 16))); -- SW rt RAW
+      emit(mips_mfc0(8, 11));        -- $8 = 0x0240 (was 0x0015)
+      emit(mips_i(16#22#, 1, 8, to_unsigned(DATA_UNCACHED_PA + 65, 16))); -- LWL rt RAW -> 0x22334440
+      emit(mips_addu(12, 8, 0));
+      -- 1-away consumer across: (a) normal ALU, (b) LW stall, (c) MULT stall
+      emit(mips_mfc0(8, 11));        -- $8 = 0x0240 (was 0x22334440; no stall)
+      emit(mips_ori(13, 0, x"0007"));
+      emit(mips_addu(14, 8, 13));    -- $14 = 0x0247
+      emit(mips_mfc0(8, 6));         -- $8 = 0x0015 (was 0x0240; no stall)
+      emit(mips_i(16#23#, 1, 15, to_unsigned(DATA_UNCACHED_PA + 64, 16))); -- LW stall ($15 = 0x11223344)
+      emit(mips_addu(16, 8, 15));    -- $16 = 0x11223359
+      emit(mips_mfc0(8, 11));        -- $8 = 0x0240 (was 0x0015; no stall)
+      emit(mips_mult(13, 13));       -- MULT stall (7 cycles)
+      emit(mips_addu(17, 8, 13));    -- $17 = 0x0247
+      emit(mips_addiu(5, 5, x"FFFF"));
+      emit(mips_bne(5, 0, integer(loop_idx) - integer(plen) - 1));
+      emit(MIPS_NOP);
+      emit(mips_i(16#2B#, 1,  9, to_unsigned(DATA_UNCACHED_PA +  0, 16)));
+      emit(mips_i(16#2B#, 1, 10, to_unsigned(DATA_UNCACHED_PA +  4, 16)));
+      emit(mips_i(16#2B#, 1, 11, to_unsigned(DATA_UNCACHED_PA +  8, 16)));
+      emit(mips_i(16#2B#, 1, 12, to_unsigned(DATA_UNCACHED_PA + 16, 16)));
+      emit(mips_i(16#2B#, 1, 14, to_unsigned(DATA_UNCACHED_PA + 20, 16)));
+      emit(mips_i(16#2B#, 1, 16, to_unsigned(DATA_UNCACHED_PA + 24, 16)));
+      emit(mips_i(16#2B#, 1, 17, to_unsigned(DATA_UNCACHED_PA + 28, 16)));
+      emit(MIPS_SYSCALL);
+      load_prog(CODE_CACHED_PA, false);
+
+      run_case("G11b MFC0 RAW stall & 1-away forwarding",
+               x"8000" & to_unsigned(CODE_CACHED_PA, 16), SR_CU0 or SR_EXL);
+      check_u("G11b immediate rs RAW",       ram_read_word_be(DATA_UNCACHED_PA +  0), x"00002000");
+      check_u("G11b RAW 1-cyc stall cadence", ram_read_word_be(DATA_UNCACHED_PA +  4), x"00002001");
+      check_u("G11b immediate rt SRL",       ram_read_word_be(DATA_UNCACHED_PA +  8), x"00000024");
+      check_u("G11b immediate rt SW",        ram_read_word_be(DATA_UNCACHED_PA + 12), x"00000015");
+      check_u("G11b immediate rt LWL",       ram_read_word_be(DATA_UNCACHED_PA + 16), x"22334440");
+      check_u("G11b 1-away ALU fwd",         ram_read_word_be(DATA_UNCACHED_PA + 20), x"00000247");
+      check_u("G11b 1-away LW stall fwd",    ram_read_word_be(DATA_UNCACHED_PA + 24), x"11223359");
+      check_u("G11b 1-away MULT stall fwd",  ram_read_word_be(DATA_UNCACHED_PA + 28), x"00000247");
 
       report "tb_cpu_re: ALL TESTS PASSED" severity note;
       wait;

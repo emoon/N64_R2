@@ -235,8 +235,8 @@ architecture arch of cpu_cop0 is
    signal nextEPC_1                       : unsigned(63 downto 0) := (others => '0');
    signal isDelaySlot_1                   : std_logic := '0';
    
-   signal cop0Written6                    : integer range 0 to 2 := 0;
-   signal cop0Written9                    : integer range 0 to 3 := 0;
+   signal cop0Written6                    : std_logic := '0';
+   signal cop0Written9                    : std_logic := '0';
    signal cop0FirstWrite9                 : std_logic := '0';
    signal DISABLE_BOOTCOUNT_INTERN        : std_logic := '0';
    
@@ -570,6 +570,8 @@ begin
       variable stage3Exc    : std_logic;
       variable v_matchFound : std_logic;
       variable v_matchIndex : unsigned(4 downto 0);
+      variable v_cop0Write  : boolean;
+      variable v_nextCount  : unsigned(32 downto 0);
    begin
       if (rising_edge(clk93)) then
       
@@ -639,7 +641,7 @@ begin
          
             COP0_0_INDEX_tlbEntry           <= (others => '0');
             COP0_0_INDEX_probefailure       <= '0';
-            COP0_1_RANDOM                   <= (others => '0');
+            COP0_1_RANDOM                   <= to_unsigned(31, 6);
             COP0_2_ENTRYLO0_phyAdr          <= (others => '0');
             COP0_2_ENTRYLO0_cache           <= (others => '0');
             COP0_2_ENTRYLO0_dirty           <= '0';       
@@ -703,8 +705,8 @@ begin
             
             COP0_LATCH                      <= (others => '0'); 
             
-            cop0Written6                    <= 0;
-            cop0Written9                    <= 0;
+            cop0Written6                    <= '0';
+            cop0Written9                    <= '0';
             cop0FirstWrite9                 <= (not loading_savestate) and (not DISABLE_BOOTCOUNT_INTERN);
             
             TLBState                        <= TLBIDLE;
@@ -740,30 +742,30 @@ begin
                COP0_13_CAUSE_interruptPending(4) <= preNMI;
             end if;
 
-            -- count
-            if (cop0Written9 = 0) then
-               COP0_9_COUNT <= COP0_9_COUNT + 1;
-               if (COP0_9_COUNT(32 downto 1) = COP0_11_COMPARE) then
-                  COP0_13_CAUSE_interruptPending(7) <= '1';
+            -- count (single Compare check per Count tick, suppressed on simultaneous MTC0 Count)
+            v_cop0Write := (exception = '0' and stall4Masked = 0 and executeNew = '1' and writeEnable = '1');
+
+            if (not (v_cop0Write and regIndex = 9)) then
+               if (cop0Written9 = '0') then
+                  v_nextCount  := COP0_9_COUNT + 1;
+                  COP0_9_COUNT <= v_nextCount;
+                  if (v_nextCount(0) = '0' and v_nextCount(32 downto 1) = COP0_11_COMPARE) then
+                     COP0_13_CAUSE_interruptPending(7) <= '1';
+                  end if;
+               else
+                  cop0Written9 <= '0';
                end if;
-            else
-               cop0Written9 <= cop0Written9 - 1;
             end if;
             
-            -- random
+            -- random (full 6-bit Wired comparison; 1-cycle delay before reset to 31 after MTC0 Wired)
             if (stall = 0) then
-               if (COP0_6_WIRED(5) = '0' and COP0_1_RANDOM(4 downto 0) = COP0_6_WIRED(4 downto 0)) then
+               if (cop0Written6 = '1') then
                   COP0_1_RANDOM <= 6x"1F";
-                  --COP0_1_RANDOM <= 6x"03"; -- DO NOT COMMIT AS ACTIVE!
+                  cop0Written6  <= '0';
+               elsif (COP0_1_RANDOM = COP0_6_WIRED) then
+                  COP0_1_RANDOM <= 6x"1F";
                else
                   COP0_1_RANDOM <= COP0_1_RANDOM - 1;
-               end if;
-            end if;
-            
-            if (cop0Written6 > 0) then
-               cop0Written6 <= cop0Written6 - 1;
-               if (cop0Written6 = 1) then
-                  COP0_1_RANDOM   <= to_unsigned(31, 6);
                end if;
             end if;
             
@@ -826,11 +828,11 @@ begin
                         
                         when 6 => 
                            COP0_6_WIRED    <= writeValue(5 downto 0);
-                           cop0Written6    <= 2;
+                           cop0Written6    <= '1';
                         
                         when 9 => 
                            COP0_9_COUNT    <= writeValue(31 downto 0) & '0';
-                           cop0Written9    <= 3;
+                           cop0Written9    <= '1';
                            cop0FirstWrite9 <= '0';
                            if (cop0FirstWrite9 = '1') then -- compensate for RDRAM calibration wait time, e.g. battletanx or waverace shindue
                               COP0_9_COUNT(24 downto 21) <= x"F";
@@ -1132,8 +1134,7 @@ begin
                      
                   -- Best-effort background duplicate scan (preempted without resuming on new TLB ops/requests/EntryHi writes)
                   elsif (TLBState = TLBCHECKDUP) then
-                     if (COP0_12_SR_tlbShutdown = '1' or TLB_InstrClearEna = '1' or
-                         (exception = '0' and stall4Masked = 0 and executeNew = '1' and writeEnable = '1' and regIndex = 10)) then
+                     if (COP0_12_SR_tlbShutdown = '1' or TLB_InstrClearEna = '1' or (v_cop0Write and regIndex = 10)) then
                         TLBState <= TLBIDLE;
                      else
                         TLB_readAddr <= TLB_readAddr + 1;

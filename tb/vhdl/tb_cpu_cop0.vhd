@@ -16,13 +16,17 @@ end entity tb_cpu_cop0;
 
 architecture sim of tb_cpu_cop0 is
    constant REG_INDEX     : natural := 0;
+   constant REG_RANDOM    : natural := 1;
    constant REG_ENTRYLO0  : natural := 2;
    constant REG_ENTRYLO1  : natural := 3;
    constant REG_CONTEXT   : natural := 4;
    constant REG_PAGEMASK  : natural := 5;
+   constant REG_WIRED     : natural := 6;
    constant REG_UNUSED_7  : natural := 7;
    constant REG_BADVADDR  : natural := 8;
+   constant REG_COUNT     : natural := 9;
    constant REG_ENTRYHI   : natural := 10;
+   constant REG_COMPARE   : natural := 11;
    constant REG_STATUS    : natural := 12;
    constant REG_CAUSE     : natural := 13;
    constant REG_EPC       : natural := 14;
@@ -91,6 +95,7 @@ architecture sim of tb_cpu_cop0 is
    signal TLB_instrUnStall        : std_logic;
    signal TLB_instrAddrOutLookup  : unsigned(31 downto 0);
 
+   signal irqTrigger              : std_logic;
    signal watchTrigger            : std_logic;
    signal decode_watch            : std_logic := '0';
    signal watchCheckAddr          : unsigned(28 downto 0) := (others => '0');
@@ -127,7 +132,7 @@ begin
          error_TLB               => error_TLB,
          irqRequest              => '0',
          irqCartRequest          => '0',
-         irqTrigger              => open,
+         irqTrigger              => irqTrigger,
          decode_irq              => '0',
          watchTrigger            => watchTrigger,
          decode_watch            => decode_watch,
@@ -392,6 +397,16 @@ begin
          check_u(label_str, actual, expected);
       end procedure;
 
+      procedure check_ip7(
+         label_str : string;
+         expected  : std_logic
+      ) is
+         variable actual : unsigned(63 downto 0);
+      begin
+         cop0_read(REG_CAUSE, actual);
+         check_bit(label_str, actual(15), expected);
+      end procedure;
+
       procedure trigger_stage3_exc(
          code      : unsigned(3 downto 0);
          old1      : unsigned(63 downto 0);
@@ -491,11 +506,31 @@ begin
          nextDelaySlot   <= '0';
       end procedure;
 
+      function sim_random(cycles : natural; wired : natural) return unsigned is
+         variable r : natural := 31;
+      begin
+         for i in 1 to cycles loop
+            if r = wired then
+               r := 31;
+            else
+               r := (r + 63) mod 64;
+            end if;
+         end loop;
+         return to_unsigned(r, 64);
+      end function;
+
+      type u32_array_t is array (natural range <>) of unsigned(31 downto 0);
+      constant COUNT_HAZARD_VALS : u32_array_t(0 to 5) := (
+         x"00000000", x"00000064", x"00001234", x"08000000", x"FFFFFFFC", x"FFFFFFFF"
+      );
+
       variable rval     : unsigned(63 downto 0);
       variable exc_vec  : unsigned(63 downto 0);
       variable had_exc  : std_logic;
       variable cfg_v    : unsigned(63 downto 0);
       variable probe_ok : boolean;
+      variable cval     : unsigned(31 downto 0);
+      variable cnext    : unsigned(31 downto 0);
    begin
       -- =======================================================================
       -- Group 1 (#12): Nested exceptions while Status.EXL = 1 preserve EPC and
@@ -1232,6 +1267,205 @@ begin
       cop0_write(REG_CONTEXT, x"12345678_9A800000");
       cop0_read(REG_XCONTEXT, rval);
       check_u("G9 Context write updates XContext.PTEBase[63:33]", rval(63 downto 33), unsigned'(31x"091A2B3C"));
+
+      -- =======================================================================
+      -- Group 10 (#59): Random decrement, 6-bit Wired masking, read-only
+      -- Random masking, and early-read hazard after MTC0 Wired.
+      -- =======================================================================
+      reset_dut;
+      -- reset_dut runs 1 post-reset tick with Wired=0, so Random decrements 31 -> 30
+      check_cop0("G10 reset initializes Random=31 then decrements once to 30", REG_RANDOM, to_unsigned(30, 64));
+
+      -- 10a. Full 6-bit Wired sweep (0..63): matches VR4300i RandomDecrement at +1, +16, +31, +100
+      for w in 0 to 63 loop
+         -- Include upper garbage bits to verify Wired masks to 6 bits
+         cop0_write(REG_WIRED, x"FFFFFFFF_FFFFFC00" or to_unsigned(w, 64));
+         check_cop0("G10a Wired 6-bit mask w=" & integer'image(w), REG_WIRED, to_unsigned(w, 64));
+         -- 1 cycle after MTC0 Wired: Random resets to 31
+         tick;
+         check_cop0("G10a d=1 resets Random to 31 (w=" & integer'image(w) & ")", REG_RANDOM, to_unsigned(31, 64));
+         -- Step 1..100 cycles and verify exact silicon values at 1, 16, 31, 100
+         for step in 1 to 100 loop
+            tick;
+            if step = 1 or step = 16 or step = 31 or step = 100 then
+               check_cop0("G10a Random after " & integer'image(step) & " (w=" & integer'image(w) & ")",
+                          REG_RANDOM, sim_random(step, w));
+            end if;
+         end loop;
+      end loop;
+
+      -- 10b. Random is read-only (MTC0 Random updates COP0_LATCH but is ignored by Random)
+      cop0_write(REG_WIRED, x"00000000_00000000");
+      tick; -- Random <= 31
+      tick; -- 30
+      cop0_write(REG_RANDOM, x"FFFFFFFF_FFFFFFFF"); -- 29 (write ignored by Random)
+      check_cop0("G10b MTC0 Random still latches COP0_LATCH", REG_UNUSED_7, x"FFFFFFFF_FFFFFFFF");
+      tick; -- 28
+      tick; -- 27
+      check_cop0("G10b RandomMasking expects 27", REG_RANDOM, to_unsigned(27, 64));
+
+      -- 10c. Early-read hazard after MTC0 Wired (d=0 continues old sequence; d=1 resets to 31)
+      cop0_write(REG_WIRED, to_unsigned(20, 64));
+      tick; -- 31
+      for i in 1 to 10 loop
+         tick;
+      end loop;
+      check_cop0("G10c RandomReadEarly start=21", REG_RANDOM, to_unsigned(21, 64));
+      tick; -- 20
+      tick; -- wraps at old Wired=20 -> 31
+      tick; -- 30
+      cop0_write(REG_WIRED, to_unsigned(5, 64)); -- d=0: decrements 30 -> 29 using old Wired
+      check_cop0("G10c RandomReadEarly d=0 readback=29", REG_RANDOM, to_unsigned(29, 64));
+      tick; -- d=1: resets to 31
+      check_cop0("G10c RandomReadEarly d=1 readback=31", REG_RANDOM, to_unsigned(31, 64));
+      tick; -- d=2: 30
+      check_cop0("G10c RandomReadEarly d=2 readback=30", REG_RANDOM, to_unsigned(30, 64));
+
+      -- 10d. Wrap-on-write-cycle: Random=old_Wired on MTC0 Wired cycle still wraps using old Wired
+      cop0_write(REG_WIRED, to_unsigned(20, 64));
+      tick; -- 31
+      for i in 1 to 11 loop
+         tick; -- reaches 20
+      end loop;
+      check_cop0("G10d Random at old Wired=20", REG_RANDOM, to_unsigned(20, 64));
+      cop0_write(REG_WIRED, to_unsigned(5, 64)); -- old Wired=20 matches 20 -> wraps to 31 on d=0
+      check_cop0("G10d wrap on MTC0 Wired cycle uses old Wired", REG_RANDOM, to_unsigned(31, 64));
+      tick; -- d=1 resets to 31
+      check_cop0("G10d d=1 resets to 31", REG_RANDOM, to_unsigned(31, 64));
+
+      -- 10e. Stall freezes Random and pending Wired->Random reset; back-to-back MTC0 Wired
+      cop0_write(REG_WIRED, to_unsigned(5, 64));
+      tick; -- 31
+      tick; -- 30
+      tick; -- 29
+      cop0_write(REG_WIRED, to_unsigned(10, 64)); -- d=0: 28, pending reset=1
+      check_cop0("G10e pre-stall d=0=28", REG_RANDOM, to_unsigned(28, 64));
+      stall <= "00100";
+      tick;
+      tick;
+      check_cop0("G10e stalled Random stays 28", REG_RANDOM, to_unsigned(28, 64));
+      stall <= (others => '0');
+      tick; -- first unstalled cycle applies reset to 31
+      check_cop0("G10e first unstalled cycle resets Random to 31", REG_RANDOM, to_unsigned(31, 64));
+
+      -- Back-to-back MTC0 Wired: second write keeps pending reset active for 1 more cycle
+      cop0_write(REG_WIRED, to_unsigned(10, 64));
+      cop0_write(REG_WIRED, to_unsigned(25, 64)); -- consumes first reset (31), arms second reset
+      check_cop0("G10e back-to-back after 2nd write=31", REG_RANDOM, to_unsigned(31, 64));
+      tick; -- consumes second reset (still 31)
+      check_cop0("G10e back-to-back d=1 after 2nd write=31", REG_RANDOM, to_unsigned(31, 64));
+      for i in 1 to 7 loop
+         tick; -- 30, 29, 28, 27, 26, 25, wrap->31
+      end loop;
+      check_cop0("G10e back-to-back wraps at 2nd Wired=25", REG_RANDOM, to_unsigned(31, 64));
+
+      -- =======================================================================
+      -- Group 11 (#59): MTC0/MFC0 Count hazard — 3 readbacks return V+0,
+      -- 4th returns V+1 (wrapping), then +1 every 2 cycles.
+      -- =======================================================================
+      reset_dut;
+      for i in COUNT_HAZARD_VALS'range loop
+         cval  := COUNT_HAZARD_VALS(i);
+         cnext := cval + 1;
+         cop0_write(REG_COUNT, x"DEADBEEF" & cval);
+         check_cop0("G11 out0 (val=" & to_hstring(cval) & ")", REG_COUNT, x"00000000" & cval);
+         tick;
+         check_cop0("G11 out1 (val=" & to_hstring(cval) & ")", REG_COUNT, x"00000000" & cval);
+         tick;
+         check_cop0("G11 out2 (val=" & to_hstring(cval) & ")", REG_COUNT, x"00000000" & cval);
+         tick;
+         check_cop0("G11 out3 (val=" & to_hstring(cval) & ")", REG_COUNT, x"00000000" & cnext);
+         tick;
+         check_cop0("G11 out4 (val=" & to_hstring(cval) & ")", REG_COUNT, x"00000000" & cnext);
+         tick;
+         check_cop0("G11 out5 (val=" & to_hstring(cval) & ")", REG_COUNT, x"00000000" & (cnext + 1));
+      end loop;
+
+      -- Back-to-back MTC0 Count preserves 1-cycle freeze from second write
+      cop0_write(REG_COUNT, x"00000000_00000010");
+      cop0_write(REG_COUNT, x"00000000_00000020");
+      check_cop0("G11 back-to-back out0=0x20", REG_COUNT, x"00000000_00000020");
+      tick;
+      check_cop0("G11 back-to-back out1=0x20", REG_COUNT, x"00000000_00000020");
+      tick;
+      check_cop0("G11 back-to-back out2=0x20", REG_COUNT, x"00000000_00000020");
+      tick;
+      check_cop0("G11 back-to-back out3=0x21", REG_COUNT, x"00000000_00000021");
+
+      -- =======================================================================
+      -- Group 12 (#59): Compare interrupt signaling & clear timing (including
+      -- single-check-per-tick semantics).
+      -- =======================================================================
+      reset_dut;
+      -- Enable IM7 + IE (EXL=0, ERL=0) so irqTrigger mirrors Cause.IP7
+      cop0_write(REG_STATUS,  x"00000000_00008001");
+      cop0_write(REG_COMPARE, x"00000000_00000105");
+      cop0_write(REG_COUNT,   x"00000000_00000100");
+
+      -- 12a. IP7 stays 0 while Count < Compare, then asserts on the EXACT cycle Count reaches Compare
+      -- Cycle budget from MTC0 Count=0x100: 1 freeze tick + 2*5 ticks = 11 ticks to reach 0x105.0
+      for cyc in 1 to 10 loop
+         check_ip7("G12a IP7=0 before match cyc=" & integer'image(cyc), '0');
+         check_bit("G12a irqTrigger=0 before match cyc=" & integer'image(cyc), irqTrigger, '0');
+         tick;
+      end loop;
+      check_cop0("G12a Count=0x104 before transition edge", REG_COUNT, x"00000000_00000104");
+      check_ip7("G12a IP7=0 at 0x104.1", '0');
+      tick; -- transitions 0x104.1 -> 0x105.0
+      check_cop0("G12a Count=0x105 on transition edge", REG_COUNT, x"00000000_00000105");
+      check_ip7("G12a IP7=1 simultaneously with Count=0x105", '1');
+      check_bit("G12a irqTrigger=1 when IP7=1 and unmasked", irqTrigger, '1');
+
+      -- 12b. Single-check-per-tick: clearing IP7 via MTC0 Compare=0x105 while Count is still 0x105.0
+      -- must NOT spuriously re-trigger on the second half-cycle (0x105.1 -> 0x106.0)
+      cop0_write(REG_COMPARE, x"00000000_00000105");
+      check_ip7("G12b IP7 cleared immediately by MTC0 Compare", '0');
+      check_bit("G12b irqTrigger cleared immediately", irqTrigger, '0');
+      check_cop0("G12b Count still 0x105 (second half-cycle)", REG_COUNT, x"00000000_00000105");
+      tick; -- 0x105.1 -> 0x106.0
+      check_cop0("G12b Count advanced to 0x106", REG_COUNT, x"00000000_00000106");
+      check_ip7("G12b IP7 stays 0 after second half-cycle (single-check-per-tick)", '0');
+
+      -- Clearing on the exact match cycle (0x109.1 -> 0x10A.0 while writing Compare=0x10A)
+      cop0_write(REG_COMPARE, x"00000000_0000010A");
+      cop0_write(REG_COUNT,   x"00000000_00000109");
+      tick; -- freeze
+      tick; -- 0x109.1
+      cop0_write(REG_COMPARE, x"00000000_0000010A"); -- simultaneous with 0x109.1 -> 0x10A.0
+      check_cop0("G12b exact-cycle Count=0x10A", REG_COUNT, x"00000000_0000010A");
+      check_ip7("G12b exact-cycle MTC0 Compare clears IP7", '0');
+      tick; -- 0x10A.0 -> 0x10A.1
+      check_ip7("G12b exact-cycle IP7 stays 0 on second half-cycle", '0');
+      tick; -- 0x10A.1 -> 0x10B.0
+      check_ip7("G12b exact-cycle IP7 stays 0 after passing 0x10A", '0');
+
+      -- 12c. Compare in the past does not fire
+      cop0_write(REG_COMPARE, x"00000000_00000100");
+      for i in 1 to 20 loop
+         tick;
+         check_ip7("G12c Compare in past keeps IP7=0", '0');
+      end loop;
+
+      -- 12d. 32-bit wraparound (0xFFFFFFFF -> 0x00000000) matches Compare=0
+      cop0_write(REG_COMPARE, x"00000000_00000000");
+      cop0_write(REG_COUNT,   x"00000000_FFFFFFFE");
+      tick; -- freeze (0xFFFFFFFE.0)
+      tick; -- 0xFFFFFFFE.1
+      tick; -- 0xFFFFFFFF.0
+      tick; -- 0xFFFFFFFF.1
+      check_ip7("G12d IP7=0 at 0xFFFFFFFF.1", '0');
+      tick; -- wraps 0xFFFFFFFF.1 -> 0x00000000.0
+      check_cop0("G12d Count wrapped to 0", REG_COUNT, x"00000000_00000000");
+      check_ip7("G12d IP7=1 on wraparound match Compare=0", '1');
+
+      -- 12e. Simultaneous MTC0 Count suppresses false Compare match on old Count transition
+      cop0_write(REG_COMPARE, x"00000000_00000201");
+      cop0_write(REG_COUNT,   x"00000000_00000200");
+      tick; -- freeze (0x200.0)
+      tick; -- 0x200.1 (next tick would cross 0x201)
+      cop0_write(REG_COUNT,   x"00000000_00000010");
+      check_cop0("G12e Count overwritten to 0x10", REG_COUNT, x"00000000_00000010");
+      check_ip7("G12e simultaneous MTC0 Count does not fire Compare=0x201", '0');
 
       report "tb_cpu_cop0: ALL TESTS PASSED" severity note;
       wait;
