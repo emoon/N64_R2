@@ -279,6 +279,8 @@ architecture arch of cpu is
    signal exceptionNew3                : std_logic := '0';
    signal exceptionFPU                 : std_logic;
    signal exception_COP                : unsigned(1 downto 0);
+   signal fpu_next_op                  : unsigned(5 downto 0);
+   signal fpu_exc_cop                  : unsigned(1 downto 0);
    
    signal exception_SR                 : unsigned(31 downto 0) := (others => '0');
    signal exception_CAUSE              : unsigned(31 downto 0) := (others => '0');
@@ -2696,7 +2698,19 @@ begin
    exceptionCode_3  <= x"4" when (EXEExceptionMem = '1' and (decodeMemReadEnable = '1' or decodeCacheEnable = '1')) else
                        x"5" when (EXEExceptionMem = '1' and (decodeMemWriteEnable = '1' or decodeMemWriteLL = '1')) else
                        decodeExcCode;
-   exception_COP    <= decodeExcCOP;
+   -- Latch Cause.CE on FPE from the instruction following the faulting FPU op in the
+   -- pipeline (verified on VR4300i by nemu64-test for CTC1 + NOP/MFC1/MFC2 and BEQL delay
+   -- slot; extended uniformly to stalled multi-cycle FPE via Stage 2 opcode1 and COP1/COP2
+   -- load/store followers).
+   fpu_next_op      <= opcode1(31 downto 26) when (stall3 = '1') else
+                       decOP                 when (fetchReady = '1' and fetch_pending = '0' and exceptionStage1 = '0') else
+                       (others => '0');
+
+   fpu_exc_cop      <= "01" when (fpu_next_op = 16#11# or fpu_next_op = 16#31# or fpu_next_op = 16#35# or fpu_next_op = 16#39# or fpu_next_op = 16#3D#) else
+                       "10" when (fpu_next_op = 16#12# or fpu_next_op = 16#32# or fpu_next_op = 16#36# or fpu_next_op = 16#3A# or fpu_next_op = 16#3E#) else
+                       "00";
+
+   exception_COP    <= fpu_exc_cop when (exceptionFPU = '1') else decodeExcCOP;
    
    EXEExceptionMem <= '1' when (decodeExcType = EXCTYPE_ADDRH   and calcMemAddr(0) = '1') else
                       '1' when (decodeExcType = EXCTYPE_ADDRW   and calcMemAddr(1 downto 0) > 0) else

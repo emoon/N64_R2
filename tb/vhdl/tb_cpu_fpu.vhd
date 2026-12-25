@@ -17,6 +17,11 @@
 --      - With CU1=0, both invalid fmt and all 7 reserved COP1 encodings still
 --        raise CopUnusable (0xB) with Cause.CE=1 and leave FCSR untouched.
 --      - Recovery via ERET after FPE followed by ADD.S completes cleanly.
+--   3. CTC1 and FPU exception Cause.CE reporting (#63):
+--      - FPE latches Cause.CE from the following instruction in the pipeline (COP1->1,
+--        COP2->2, non-COP->0), overwriting any prior Cause.CE across immediate CTC1,
+--        taken branch-likely delay slots, and stalled multi-cycle FPE while preserving
+--        CU1=0 CopUnusable (CE=1).
 
 library IEEE;
 use IEEE.std_logic_1164.all;
@@ -131,6 +136,41 @@ architecture sim of tb_cpu_fpu is
    function mips_add_s(fd, fs, ft : natural) return unsigned is
    begin
       return "010001" & "10000" & to_unsigned(ft, 5) & to_unsigned(fs, 5) & to_unsigned(fd, 5) & "000000";
+   end function;
+
+   function mips_div_s(fd, fs, ft : natural) return unsigned is
+   begin
+      return "010001" & "10000" & to_unsigned(ft, 5) & to_unsigned(fs, 5) & to_unsigned(fd, 5) & "000011";
+   end function;
+
+   function mips_mfc2(rt, rd : natural) return unsigned is
+   begin
+      return "010010" & "00000" & to_unsigned(rt, 5) & to_unsigned(rd, 5) & 11x"0";
+   end function;
+
+   function mips_lwc1(ft, base : natural; off : unsigned(15 downto 0)) return unsigned is
+   begin
+      return "110001" & to_unsigned(base, 5) & to_unsigned(ft, 5) & off;
+   end function;
+
+   function mips_srl(rd, rt, sa : natural) return unsigned is
+   begin
+      return "000000" & "00000" & to_unsigned(rt, 5) & to_unsigned(rd, 5) & to_unsigned(sa, 5) & "000010";
+   end function;
+
+   function mips_andi(rt, rs : natural; imm : unsigned(15 downto 0)) return unsigned is
+   begin
+      return "001100" & to_unsigned(rs, 5) & to_unsigned(rt, 5) & imm;
+   end function;
+
+   function mips_bne(rs, rt : natural; off : unsigned(15 downto 0)) return unsigned is
+   begin
+      return "000101" & to_unsigned(rs, 5) & to_unsigned(rt, 5) & off;
+   end function;
+
+   function mips_beql(rs, rt : natural; off : unsigned(15 downto 0)) return unsigned is
+   begin
+      return "010100" & to_unsigned(rs, 5) & to_unsigned(rt, 5) & off;
    end function;
 
    constant MIPS_NOP  : unsigned(31 downto 0) := x"00000000";
@@ -366,6 +406,84 @@ begin
          val := fpu_xfer_data(31 downto 0);
       end procedure;
 
+      procedure emit_set_status(
+         r         : inout rom_array_t;
+         idx       : inout natural;
+         status_hi : unsigned(15 downto 0)
+      ) is
+      begin
+         r(idx) := mips_lui(8, status_hi); idx := idx + 1;
+         r(idx) := mips_mtc0(8, 12);       idx := idx + 1;
+         r(idx) := MIPS_NOP;               idx := idx + 1;
+         r(idx) := MIPS_NOP;               idx := idx + 1;
+         r(idx) := MIPS_NOP;               idx := idx + 1;
+      end procedure;
+
+      procedure emit_capture_fcsr_and_store(
+         r : inout rom_array_t;
+         h : inout natural
+      ) is
+      begin
+         -- Ensure CU1=1 (keep BEV=1, EXL=1) before reading FCSR; expects $s4 = 0xA0000000
+         r(h) := mips_lui(8, x"2040");     h := h + 1;
+         r(h) := mips_ori(8, 8, x"0002");  h := h + 1;
+         r(h) := mips_mtc0(8, 12);         h := h + 1;
+         r(h) := MIPS_NOP;                 h := h + 1;
+         r(h) := MIPS_NOP;                 h := h + 1;
+         r(h) := MIPS_NOP;                 h := h + 1;
+         r(h) := mips_cfc1(19, 31);        h := h + 1; -- $s3 = FCSR
+         r(h) := mips_sw(16, 20, x"0100"); h := h + 1; -- Cause
+         r(h) := mips_sw(17, 20, x"0104"); h := h + 1; -- EPC
+         r(h) := mips_sw(18, 20, x"0108"); h := h + 1; -- Status
+         r(h) := mips_sw(19, 20, x"010C"); h := h + 1; -- FCSR
+      end procedure;
+
+      procedure emit_advance_epc_eret(
+         r : inout rom_array_t;
+         h : inout natural
+      ) is
+      begin
+         r(h) := mips_addiu(17, 17, x"0004"); h := h + 1;
+         r(h) := mips_mtc0(17, 14);        h := h + 1;
+         r(h) := MIPS_NOP;                 h := h + 1;
+         r(h) := MIPS_NOP;                 h := h + 1;
+         r(h) := MIPS_NOP;                 h := h + 1;
+         r(h) := MIPS_ERET;                h := h + 1;
+         r(h) := MIPS_NOP;                 h := h + 1;
+      end procedure;
+
+      procedure reset_and_run_cpu(
+         label_str  : string;
+         wait_bit   : natural;
+         max_cycles : natural := 2000
+      ) is
+         variable done : boolean := false;
+      begin
+         scratch_clear <= '1';
+         cpu_ss_reset  <= '1';
+         cpu_reset     <= '1';
+         cpu_tick;
+         cpu_tick;
+         scratch_clear <= '0';
+         cpu_ss_reset  <= '0';
+         for i in 1 to 34 loop
+            cpu_tick;
+         end loop;
+         cpu_reset <= '0';
+
+         for cyc in 1 to max_cycles loop
+            cpu_tick;
+            if scratch_seen(wait_bit) = '1' then
+               done := true;
+               exit;
+            end if;
+         end loop;
+
+         assert done
+            report label_str & ": timed out (CPU hung or exception not taken)"
+            severity failure;
+      end procedure;
+
       procedure load_cpu_probe_rom(
          cu1_en        : std_logic;
          initial_fcsr  : unsigned(31 downto 0);
@@ -378,11 +496,7 @@ begin
          variable h   : natural := 224; -- (0x1FC00380 - 0x1FC00000) / 4
       begin
          -- Boot @ 0xBFC00000: enable CU1=1 + BEV=1 so we can initialize FCSR
-         r(idx) := mips_lui(8, x"2040"); idx := idx + 1;
-         r(idx) := mips_mtc0(8, 12);     idx := idx + 1;
-         r(idx) := MIPS_NOP;             idx := idx + 1;
-         r(idx) := MIPS_NOP;             idx := idx + 1;
-         r(idx) := MIPS_NOP;             idx := idx + 1;
+         emit_set_status(r, idx, x"2040");
 
          -- Load initial_fcsr via ctc1 $t1, $31
          r(idx) := mips_lui(9, initial_fcsr(31 downto 16)); idx := idx + 1;
@@ -394,11 +508,7 @@ begin
 
          -- Optionally disable CU1 before probing
          if cu1_en = '0' then
-            r(idx) := mips_lui(8, x"0040"); idx := idx + 1;
-            r(idx) := mips_mtc0(8, 12);     idx := idx + 1;
-            r(idx) := MIPS_NOP;             idx := idx + 1;
-            r(idx) := MIPS_NOP;             idx := idx + 1;
-            r(idx) := MIPS_NOP;             idx := idx + 1;
+            emit_set_status(r, idx, x"0040");
          end if;
 
          -- Execute the probed COP1 instruction
@@ -431,33 +541,15 @@ begin
          r(h) := mips_mfc0(16, 13);      h := h + 1; -- $s0 = Cause
          r(h) := mips_mfc0(17, 14);      h := h + 1; -- $s1 = EPC
          r(h) := mips_mfc0(18, 12);      h := h + 1; -- $s2 = Status
-         -- Ensure CU1=1 (keep BEV=1, EXL=1) before reading FCSR
-         r(h) := mips_lui(8, x"2040");   h := h + 1;
-         r(h) := mips_ori(8, 8, x"0002"); h := h + 1;
-         r(h) := mips_mtc0(8, 12);       h := h + 1;
-         r(h) := MIPS_NOP;               h := h + 1;
-         r(h) := MIPS_NOP;               h := h + 1;
-         r(h) := MIPS_NOP;               h := h + 1;
-         r(h) := mips_cfc1(19, 31);      h := h + 1; -- $s3 = FCSR
-         -- Store captured registers to uncached physical 0x00000100..0x0000010C
-         r(h) := mips_lui(20, x"A000");  h := h + 1;
-         r(h) := mips_sw(16, 20, x"0100"); h := h + 1; -- Cause
-         r(h) := mips_sw(17, 20, x"0104"); h := h + 1; -- EPC
-         r(h) := mips_sw(18, 20, x"0108"); h := h + 1; -- Status
-         r(h) := mips_sw(19, 20, x"010C"); h := h + 1; -- FCSR
+         r(h) := mips_lui(20, x"A000");  h := h + 1; -- $s4 = 0xA0000000
+         emit_capture_fcsr_and_store(r, h);
 
          if do_eret_after then
             -- Clear FCSR cause bits, advance EPC by 4, and ERET to continue main code
             r(h) := mips_lui(9, FCSR_DEFAULT(31 downto 16)); h := h + 1;
             r(h) := mips_ori(9, 9, FCSR_DEFAULT(15 downto 0)); h := h + 1;
             r(h) := mips_ctc1(9, 31);    h := h + 1;
-            r(h) := mips_addiu(17, 17, x"0004"); h := h + 1;
-            r(h) := mips_mtc0(17, 14);   h := h + 1;
-            r(h) := MIPS_NOP;            h := h + 1;
-            r(h) := MIPS_NOP;            h := h + 1;
-            r(h) := MIPS_NOP;            h := h + 1;
-            r(h) := MIPS_ERET;           h := h + 1;
-            r(h) := MIPS_NOP;            h := h + 1;
+            emit_advance_epc_eret(r, h);
          else
             r(h) := MIPS_SPIN;           h := h + 1;
             r(h) := MIPS_NOP;            h := h + 1;
@@ -477,7 +569,6 @@ begin
          do_eret_after : boolean := false
       ) is
          variable probe_pc : unsigned(31 downto 0);
-         variable done     : boolean := false;
          variable wait_bit : natural := 3;
       begin
          if do_eret_after then
@@ -485,30 +576,7 @@ begin
          end if;
 
          load_cpu_probe_rom(cu1_en, initial_fcsr, probe_word, do_eret_after, probe_pc);
-
-         scratch_clear <= '1';
-         cpu_ss_reset  <= '1';
-         cpu_reset     <= '1';
-         cpu_tick;
-         cpu_tick;
-         scratch_clear <= '0';
-         cpu_ss_reset  <= '0';
-         for i in 1 to 34 loop
-            cpu_tick;
-         end loop;
-         cpu_reset <= '0';
-
-         for cyc in 1 to 1500 loop
-            cpu_tick;
-            if scratch_seen(wait_bit) = '1' then
-               done := true;
-               exit;
-            end if;
-         end loop;
-
-         assert done
-            report label_str & ": timed out (CPU hung or exception not taken)"
-            severity failure;
+         reset_and_run_cpu(label_str, wait_bit, 1500);
 
          check_u(label_str & " Cause.ExcCode", scratch_words(0)(6 downto 2), exp_exc_code);
          check_u(label_str & " Cause.CE",      scratch_words(0)(29 downto 28), exp_ce);
@@ -520,6 +588,112 @@ begin
          if do_eret_after then
             check_u(label_str & " post-ERET ADD.S (1.5+2.25=3.75)", scratch_words(4), x"40700000");
          end if;
+      end procedure;
+
+      procedure run_fpe_ce_test(
+         label_str     : string;
+         preset_ce     : unsigned(1 downto 0);
+         cu2_en        : std_logic;
+         fcsr_val      : unsigned(31 downto 0);
+         next_word     : unsigned(31 downto 0);
+         exp_ce        : unsigned(1 downto 0);
+         exp_fcsr      : unsigned(31 downto 0);
+         in_delay_slot : boolean := false;
+         use_div_zero  : boolean := false
+      ) is
+         variable r                : rom_array_t := (others => MIPS_NOP);
+         variable idx              : natural := 0;
+         variable h                : natural := 224;
+         variable bne_idx          : natural;
+         variable cap_idx          : natural;
+         variable exp_epc          : unsigned(31 downto 0);
+         variable preset_status_hi : unsigned(15 downto 0);
+         variable preset_insn      : unsigned(31 downto 0);
+         variable status_hi        : unsigned(15 downto 0);
+      begin
+         -- Step 1: Preset Cause.CE via CopUnusable (CU2=0 MFC2 -> CE=2; CU1=0 MFC1 -> CE=1)
+         preset_status_hi := x"2040"          when (preset_ce = "10") else x"0040";
+         preset_insn      := mips_mfc2(0, 0)  when (preset_ce = "10") else mips_mfc1(0, 0);
+         emit_set_status(r, idx, preset_status_hi);
+         r(idx) := preset_insn;             idx := idx + 1;
+         r(idx) := MIPS_NOP;                idx := idx + 1;
+
+         -- Step 2: Configure Status (BEV=1, CU1=1, optional CU2=1)
+         status_hi := x"6040" when (cu2_en = '1') else x"2040";
+         emit_set_status(r, idx, status_hi);
+
+         -- Step 3: Load FCSR value into $t1 (r9) and execute the faulting FPU instruction
+         r(idx) := mips_lui(9, fcsr_val(31 downto 16)); idx := idx + 1;
+         r(idx) := mips_ori(9, 9, fcsr_val(15 downto 0)); idx := idx + 1;
+
+         if use_div_zero then
+            -- Multi-cycle FPE: enable DivByZero in FCSR, then DIV.S 1.0 / 0.0
+            r(idx) := mips_ctc1(9, 31);     idx := idx + 1;
+            r(idx) := mips_lui(10, x"3F80"); idx := idx + 1; -- 1.0f
+            r(idx) := mips_mtc1(10, 2);     idx := idx + 1;
+            r(idx) := mips_mtc1(0, 4);      idx := idx + 1; -- 0.0f
+            r(idx) := MIPS_NOP;             idx := idx + 1;
+            r(idx) := MIPS_NOP;             idx := idx + 1;
+            exp_epc := x"BFC00000" + to_unsigned(idx * 4, 32);
+            r(idx) := mips_div_s(6, 2, 4);  idx := idx + 1;
+         elsif in_delay_slot then
+            -- BEQL $0, $0, +2; CTC1 $t1, $31 (delay slot); MFC1 $0, $0 (skipped); target: next_word
+            exp_epc := x"BFC00000" + to_unsigned(idx * 4, 32);
+            r(idx) := mips_beql(0, 0, x"0002"); idx := idx + 1;
+            r(idx) := mips_ctc1(9, 31);     idx := idx + 1;
+            r(idx) := mips_mfc1(0, 0);      idx := idx + 1; -- skipped by taken BEQL
+         else
+            exp_epc := x"BFC00000" + to_unsigned(idx * 4, 32);
+            r(idx) := mips_ctc1(9, 31);     idx := idx + 1;
+         end if;
+
+         r(idx) := next_word;               idx := idx + 1;
+         r(idx) := MIPS_NOP;                idx := idx + 1;
+         r(idx) := MIPS_SPIN;               idx := idx + 1;
+         r(idx) := MIPS_NOP;                idx := idx + 1;
+
+         -- Exception handler @ 0xBFC00380 (word index 224):
+         --   ExcCode == 0xB (preset CopUnusable): save Cause to scratch(5), EPC+=4, ERET.
+         --   Otherwise (FPE under test): save Cause/EPC/Status/FCSR to scratch(0..3), spin.
+         r(h) := mips_mfc0(16, 13);         h := h + 1; -- $s0 = Cause
+         r(h) := mips_mfc0(17, 14);         h := h + 1; -- $s1 = EPC
+         r(h) := mips_mfc0(18, 12);         h := h + 1; -- $s2 = Status
+         r(h) := mips_lui(20, x"A000");     h := h + 1; -- $s4 = 0xA0000000
+         r(h) := mips_srl(14, 16, 2);       h := h + 1; -- $t6 = Cause >> 2
+         r(h) := mips_andi(14, 14, x"001F"); h := h + 1; -- $t6 = ExcCode
+         r(h) := mips_ori(15, 0, x"000B");  h := h + 1; -- $t7 = CopUnusable (0xB)
+         bne_idx := h;                      h := h + 1; -- patched below
+         r(h) := MIPS_NOP;                  h := h + 1;
+         -- Preset CopUnusable path
+         r(h) := mips_sw(16, 20, x"0114");  h := h + 1; -- scratch(5) = preset Cause
+         emit_advance_epc_eret(r, h);
+         -- FPE capture path
+         cap_idx := h;
+         r(bne_idx) := mips_bne(14, 15, to_unsigned(cap_idx - (bne_idx + 1), 16));
+         emit_capture_fcsr_and_store(r, h);
+         r(h) := MIPS_SPIN;                 h := h + 1;
+         r(h) := MIPS_NOP;                  h := h + 1;
+
+         assert h <= boot_rom'length
+            report label_str & ": exception handler overflowed boot_rom"
+            severity failure;
+
+         boot_rom <= r;
+         reset_and_run_cpu(label_str, 3);
+
+         check_bit(label_str & " preset CopUnusable seen", scratch_seen(5), '1');
+         check_u(label_str & " preset Cause.CE",  scratch_words(5)(29 downto 28), preset_ce);
+         check_u(label_str & " Cause.ExcCode",    scratch_words(0)(6 downto 2), EXC_FPE);
+         check_u(label_str & " Cause.CE",         scratch_words(0)(29 downto 28), exp_ce);
+         if in_delay_slot then
+            check_bit(label_str & " Cause.BD",    scratch_words(0)(31), '1');
+         else
+            check_bit(label_str & " Cause.BD",    scratch_words(0)(31), '0');
+         end if;
+         check_u(label_str & " EPC",              scratch_words(1), exp_epc);
+         check_bit(label_str & " Status.EXL",     scratch_words(2)(1), '1');
+         check_bit(label_str & " Status.CU2",     scratch_words(2)(30), cu2_en);
+         check_u(label_str & " FCSR",             scratch_words(3), exp_fcsr);
       end procedure;
 
       variable csr_val   : unsigned(31 downto 0);
@@ -664,6 +838,129 @@ begin
             exp_fcsr     => FCSR_DEFAULT
          );
       end loop;
+
+      -- =======================================================================
+      -- Group 3: CTC1 and FPU exception Cause.CE reporting (#63)
+      -- =======================================================================
+
+      -- 3a. FireExceptionViaCTC1: preset CE=2, CTC1 (Enable.O|Cause.O) + NOP -> FPE, CE=0
+      run_fpe_ce_test(
+         label_str => "G3a CTC1 + NOP",
+         preset_ce => "10",
+         cu2_en    => '0',
+         fcsr_val  => x"00004200", -- Cause.O (bit 14) | Enable.O (bit 9)
+         next_word => MIPS_NOP,
+         exp_ce    => "00",
+         exp_fcsr  => x"00004200"
+      );
+
+      -- 3b. FireUnimplementedExceptionViaCTC1: preset CE=2, CTC1 (Cause.E) + NOP -> FPE, CE=0
+      run_fpe_ce_test(
+         label_str => "G3b CTC1 unimpl + NOP",
+         preset_ce => "10",
+         cu2_en    => '0',
+         fcsr_val  => x"00020000", -- Cause.E (bit 17)
+         next_word => MIPS_NOP,
+         exp_ce    => "00",
+         exp_fcsr  => x"00020000"
+      );
+
+      -- 3c. FireExceptionViaCTC1FollowedByMFC1 (Cycle): preset CE=2, CTC1 + MFC1 -> FPE, CE=1
+      run_fpe_ce_test(
+         label_str => "G3c CTC1 + MFC1",
+         preset_ce => "10",
+         cu2_en    => '0',
+         fcsr_val  => x"00004200",
+         next_word => mips_mfc1(0, 0),
+         exp_ce    => "01",
+         exp_fcsr  => x"00004200"
+      );
+
+      -- 3d. FireExceptionViaCTC1FollowedByMFC2 (Cycle): preset CE=1, CU2=1, CTC1 + MFC2 -> FPE, CE=2
+      run_fpe_ce_test(
+         label_str => "G3d CTC1 + MFC2 (CU2=1)",
+         preset_ce => "01",
+         cu2_en    => '1',
+         fcsr_val  => x"00004200",
+         next_word => mips_mfc2(0, 0),
+         exp_ce    => "10",
+         exp_fcsr  => x"00004200"
+      );
+
+      -- 3e. Non-COP opcode (ADDIU, op=0x09) -> CE=0; COP1 load (LWC1, op=0x31) -> CE=1
+      run_fpe_ce_test(
+         label_str => "G3e CTC1 + ADDIU",
+         preset_ce => "10",
+         cu2_en    => '0',
+         fcsr_val  => x"00004200",
+         next_word => mips_addiu(0, 0, x"0000"),
+         exp_ce    => "00",
+         exp_fcsr  => x"00004200"
+      );
+      run_fpe_ce_test(
+         label_str => "G3e CTC1 + LWC1",
+         preset_ce => "10",
+         cu2_en    => '0',
+         fcsr_val  => x"00004200",
+         next_word => mips_lwc1(0, 0, x"0000"),
+         exp_ce    => "01",
+         exp_fcsr  => x"00004200"
+      );
+
+      -- 3f. FireExceptionViaCTC1Delay: BEQL taken + CTC1 in delay slot + skipped MFC1 -> target defines CE, BD=1
+      run_fpe_ce_test(
+         label_str     => "G3f BEQL + CTC1 delay -> target NOP",
+         preset_ce     => "10",
+         cu2_en        => '0',
+         fcsr_val      => x"00002100", -- Cause.U (bit 13) | Enable.U (bit 8)
+         next_word     => MIPS_NOP,
+         exp_ce        => "00",
+         exp_fcsr      => x"00002100",
+         in_delay_slot => true
+      );
+      run_fpe_ce_test(
+         label_str     => "G3f BEQL + CTC1 delay -> target MFC2",
+         preset_ce     => "01",
+         cu2_en        => '1',
+         fcsr_val      => x"00002100",
+         next_word     => mips_mfc2(0, 0),
+         exp_ce        => "10",
+         exp_fcsr      => x"00002100",
+         in_delay_slot => true
+      );
+
+      -- 3g. Multi-cycle FPE (DIV.S 1.0/0.0, stall3='1'): + MFC1 -> CE=1; + NOP -> CE=0
+      run_fpe_ce_test(
+         label_str    => "G3g DIV.S /0 + MFC1",
+         preset_ce    => "10",
+         cu2_en       => '0',
+         fcsr_val     => x"00000400", -- Enable.Z (bit 10)
+         next_word    => mips_mfc1(0, 0),
+         exp_ce       => "01",
+         exp_fcsr     => x"00008400", -- Cause.Z (bit 15) | Enable.Z (bit 10)
+         use_div_zero => true
+      );
+      run_fpe_ce_test(
+         label_str    => "G3g DIV.S /0 + NOP",
+         preset_ce    => "10",
+         cu2_en       => '0',
+         fcsr_val     => x"00000400",
+         next_word    => MIPS_NOP,
+         exp_ce       => "00",
+         exp_fcsr     => x"00008400",
+         use_div_zero => true
+      );
+
+      -- 3h. CTC1 with CU1=0 followed by NOP still raises CopUnusable (0xB) with CE=1
+      run_cpu_probe(
+         label_str    => "G3h CTC1 with CU1=0",
+         cu1_en       => '0',
+         initial_fcsr => FCSR_DEFAULT,
+         probe_word   => mips_ctc1(9, 31),
+         exp_exc_code => EXC_COP_UNUSABLE,
+         exp_ce       => "01",
+         exp_fcsr     => FCSR_DEFAULT
+      );
 
       report "tb_cpu_fpu: ALL TESTS PASSED" severity note;
       wait;

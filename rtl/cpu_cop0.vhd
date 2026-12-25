@@ -1037,6 +1037,7 @@ begin
                COP0_13_CAUSE_coprocessorError <= "00";
                if (exceptionFPU = '1') then
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"F";
+                  COP0_13_CAUSE_coprocessorError <= exception_COP;
                elsif (TLB_ExcDataRead = '1') then
                   COP0_13_CAUSE_exceptionCode    <= '0' & x"2";
                   tlbMiss3 <= TLB_ExcDataMiss;
