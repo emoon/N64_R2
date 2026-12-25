@@ -21,6 +21,8 @@ entity RDP_command is
                
       poly_done               : in  std_logic;
       writePixelsDone         : in  std_logic;
+      pipe_busy               : in  std_logic := '0';
+      raster_last_row         : in  std_logic := '0';
       settings_poly           : out tsettings_poly := SETTINGSPOLYINIT;
       poly_start              : out std_logic := '0';
       poly_loading_mode       : out std_logic := '0';
@@ -74,7 +76,8 @@ architecture arch of RDP_command is
       EVALTEXTURE,
       EVALZBUFFER,
       WAITRASTER,
-      WAITPIXELWRITE
+      WAITPIXELWRITE,
+      WAITSYNCFULL
    ); 
    signal state  : tState := IDLE;
    
@@ -84,6 +87,7 @@ architecture arch of RDP_command is
    signal cmdfifo_Empty    : std_logic;
    
    signal CommandData      : unsigned(63 downto 0) := (others => '0');
+   signal bypass_color_cmd : std_logic;
    
    -- EVALTRIANGLE
    signal triCnt  : unsigned(2 downto 0);
@@ -113,6 +117,10 @@ begin
       Empty    => cmdfifo_Empty   
    );
 
+   bypass_color_cmd <= '1' when (state = WAITRASTER and cmdfifo_Empty = '0' and raster_last_row = '1' and
+                                 (CommandData(61 downto 56) = 6x"37" or CommandData(61 downto 56) = 6x"3B")) else
+                       '0';
+
    cmdfifo_Rd <= not cmdfifo_Empty when (state = EVALCOMMAND) else
                  not cmdfifo_Empty when (state = EVALTEXRECTANGLE) else
                  not cmdfifo_Empty when (state = EVALTEXRECTANGLEFLIP) else
@@ -120,6 +128,7 @@ begin
                  not cmdfifo_Empty when (state = EVALSHADE) else
                  not cmdfifo_Empty when (state = EVALTEXTURE) else
                  not cmdfifo_Empty when (state = EVALZBUFFER) else
+                 '1'               when (bypass_color_cmd = '1') else
                  '0';
    
    commandReqData <= cmdfifo_Empty when (state = IDLE) else 
@@ -138,7 +147,7 @@ begin
    cmdfifo_nonempty <= not cmdfifo_Empty;
 
    -- synthesis translate_off
-   export_command_done <=  '1' when (state = EVALCOMMAND) else '0';                 
+   export_command_done <= '1' when (state = EVALCOMMAND or bypass_color_cmd = '1') else '0';
    export_command_data <= CommandData;
    commandIsIdle       <= '1' when (state = IDLE) else '0';
    -- synthesis translate_on
@@ -246,13 +255,19 @@ begin
                         null; -- todo   
                         
                      when 6x"27" => -- sync pipe
-                        null; -- todo                       
+                        if (pipe_busy = '1' or writePixelsDone = '0') then
+                           state <= WAITPIXELWRITE;
+                        end if;
                         
                      when 6x"28" => -- sync tile
                         null; -- todo                     
                         
                      when 6x"29" => -- sync full
-                        sync_full       <= '1'; -- todo
+                        if (pipe_busy = '1' or writePixelsDone = '0') then
+                           state <= WAITSYNCFULL;
+                        else
+                           sync_full <= '1';
+                        end if;
                         
                      when 6x"2A" => -- set key GB
                         settings_KEYRGB.scale_B  <= CommandData( 7 downto  0);
@@ -689,13 +704,29 @@ begin
                   end case;
                   
                when WAITRASTER =>
+                  if (bypass_color_cmd = '1') then
+                     if (CommandData(61 downto 56) = 6x"37") then
+                        settings_fillcolor.color <= CommandData(31 downto 0);
+                     else
+                        settings_envcolor.env_A  <= CommandData( 7 downto  0);
+                        settings_envcolor.env_B  <= CommandData(15 downto  8);
+                        settings_envcolor.env_G  <= CommandData(23 downto 16);
+                        settings_envcolor.env_R  <= CommandData(31 downto 24);
+                     end if;
+                  end if;
                   if (poly_done = '1') then
                      state <= WAITPIXELWRITE;
                   end if;
                   
                when WAITPIXELWRITE =>
-                  if (writePixelsDone = '1') then
+                  if (pipe_busy = '0' and writePixelsDone = '1') then
                      state <= IDLE;
+                  end if;
+
+               when WAITSYNCFULL =>
+                  if (pipe_busy = '0' and writePixelsDone = '1') then
+                     sync_full <= '1';
+                     state     <= IDLE;
                   end if;
             
             end case; -- state

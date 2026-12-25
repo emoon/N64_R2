@@ -243,6 +243,7 @@ architecture arch of RDP is
    signal poly_start                : std_logic;
    signal poly_loading_mode         : std_logic;
    signal poly_done                 : std_logic;
+   signal raster_last_row           : std_logic;
    signal settings_KEYRGB           : tsettings_KEYRGB;
    signal settings_Convert          : tsettings_Convert;
    signal settings_scissor          : tsettings_scissor;
@@ -1088,6 +1089,8 @@ begin
          
       poly_done               => poly_done,       
       writePixelsDone         => writePixelsDone,       
+      pipe_busy               => pipe_busy,
+      raster_last_row         => raster_last_row,
       settings_poly           => settings_poly,       
       poly_start              => poly_start,     
       poly_loading_mode       => poly_loading_mode,     
@@ -1220,6 +1223,7 @@ begin
       poly_start              => poly_start,   
       loading_mode            => poly_loading_mode,
       poly_done               => poly_done,
+      raster_last_row         => raster_last_row,
       
       TextureReqRAMreq        => TextureReqRAMreq,   
       TextureReqRAMaddr       => TextureReqRAMaddr,  

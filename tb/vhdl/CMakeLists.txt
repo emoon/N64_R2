@@ -207,6 +207,12 @@ add_ghdl_test(rdp_hwtest_v2 tb_rdp_hwtest_v2 WITH_MEM
     ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdp_hwtest_v2.vhd
 )
 
+add_ghdl_test(rdp_nosync_env tb_rdp_nosync_env WITH_MEM
+    ${RDP_RTL_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/rdp_tb_pkg.vhd
+    ${CMAKE_CURRENT_SOURCE_DIR}/tb_rdp_nosync_env.vhd
+)
+
 add_ghdl_test(rdp_span_test tb_rdp_span_test WITH_MEM
     ${RDP_RTL_SOURCES}
     ${CMAKE_SOURCE_DIR}/rtl/memorymux.vhd
