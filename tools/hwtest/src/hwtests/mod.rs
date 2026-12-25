@@ -66,6 +66,7 @@ pub fn run_all() {
         cop0::config(),
     );
 
+    rsp_rdp::test_rdp_nosync_env();
     vi::run();
     ai::run();
     pi::run();

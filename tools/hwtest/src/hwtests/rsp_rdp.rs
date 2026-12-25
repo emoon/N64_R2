@@ -1893,6 +1893,98 @@ fn test_rdp_zbuf_4mb_boundary() {
     );
 }
 
+pub fn test_rdp_nosync_env() {
+    // Issue #60 probe: measure real-N64 SetEnvColor / SetFillColor without SyncPipe
+    // across 1-cycle, 2-cycle, and Fill-mode rectangles (64x4 RGBA32 = 256 pixels).
+    if dp_is_wedged() {
+        println!("RDP_NOSYNC_ENV: skipped=1");
+        return;
+    }
+
+    const W: usize = 64;
+    const H: usize = 4;
+    const N: usize = W * H;
+
+    let run_case = |label: &str, mode: u64, with_sync: bool| {
+        rdram_fill::<u32>(RDP_FB_PHYS, N, 0x0000_00FF);
+        let om_hi = (mode << 20) | (3u64 << 6); // cycleType, rgbDitherSel = none
+        let cc_env = encode_cc_1c(7, 7, 7, 5, 7, 7, 7, 5); // RGB=ENV, A=ENV
+        let mut cmds = [0u64; 12];
+        let mut n = 0usize;
+        cmds[n] = cmd_set_color_image(0, 3, (W - 1) as u64, RDP_FB_PHYS as u32);
+        n += 1;
+        cmds[n] = cmd_set_scissor(0, 0, (W as u64) << 2, (H as u64) << 2);
+        n += 1;
+        cmds[n] = cmd_set_other_modes(om_hi, 0);
+        n += 1;
+        if mode == 3 {
+            // Fill mode: color is SetFillColor (32-bit RGBA)
+            cmds[n] = cmd_set_fill_color(0xFFFF_FFFF);
+            n += 1;
+            cmds[n] = cmd_fill_rect(0, 0, ((W - 1) as u64) << 2, ((H - 1) as u64) << 2);
+            n += 1;
+            if with_sync {
+                cmds[n] = cmd_sync_pipe();
+                n += 1;
+            }
+            cmds[n] = cmd_set_fill_color(0xFF00_00FF);
+            n += 1;
+        } else {
+            // 1C (0) or 2C (1): color is SetEnvColor
+            cmds[n] = cc_env;
+            n += 1;
+            cmds[n] = cmd_set_env_color(0xFFFF_FFFF);
+            n += 1;
+            cmds[n] = cmd_fill_rect(0, 0, (W as u64) << 2, (H as u64) << 2);
+            n += 1;
+            if with_sync {
+                cmds[n] = cmd_sync_pipe();
+                n += 1;
+            }
+            cmds[n] = cmd_set_env_color(0xFF00_00FF);
+            n += 1;
+        }
+        cmds[n] = cmd_sync_full();
+        n += 1;
+
+        let (ok, _) = rdp_run_list(&cmds[..n]);
+        let mut white_px = 0u32;
+        let mut red_px = 0u32;
+        let mut other_px = 0u32;
+        let mut first_red = N as i32;
+        let mut last_white = -1i32;
+        let p0 = rdram_rd::<u32>(RDP_FB_PHYS, 0);
+        let p_end = rdram_rd::<u32>(RDP_FB_PHYS, N - 1);
+        for i in 0..N {
+            let p = rdram_rd::<u32>(RDP_FB_PHYS, i);
+            let rgb = p & 0xFFFF_FF00;
+            if rgb == 0xFFFF_FF00 {
+                white_px += 1;
+                last_white = i as i32;
+            } else if rgb == 0xFF00_0000 {
+                red_px += 1;
+                if (i as i32) < first_red {
+                    first_red = i as i32;
+                }
+            } else {
+                other_px += 1;
+            }
+        }
+        let crc = rdram_crc32_words(RDP_FB_PHYS, N);
+        println!(
+            "RDP_NOSYNC_{}: ok={} w={} r={} o={} fr={} lw={} p0={:#010x} pe={:#010x} crc={:#010x}",
+            label, ok as u32, white_px, red_px, other_px, first_red, last_white, p0, p_end, crc
+        );
+    };
+
+    run_case("1C_RAW", 0, false);
+    run_case("1C_SYNC", 0, true);
+    run_case("2C_RAW", 1, false);
+    run_case("2C_SYNC", 1, true);
+    run_case("FILL_RAW", 3, false);
+    run_case("FILL_SYNC", 3, true);
+}
+
 pub fn run() {
     let boot_rsp_snap = probe_rsp_boot_state();
 
