@@ -6,7 +6,7 @@ The MiSTer framework, project files, and release binaries have been stripped out
 
 ## Status
 
-Active bring-up and hardware validation against a real N64 (see [docs/validation/](docs/validation/README.md)).
+Active bring-up and hardware validation against a real N64 (see [docs/validation/](docs/validation/README.md) for historical pre-DDR4-split baselines).
 
 **Working**
 - Runs as a Partial Reconfiguration (PR) persona (`rtl/r2/r2_n64_persona.sv`, `CORE_ID = 0x4E363401`) on the unified Replay 2 static platform
@@ -24,7 +24,7 @@ Active bring-up and hardware validation against a real N64 (see [docs/validation
 
 ### FPGA PR persona (`runtime_n64.{rbf,dtbo}`)
 
-The static pins, PLLs, HPS bridge, DDR4 controllers, and DisplayPort scanout live in [replay_common](https://github.com/FPGAArcade/replay_common) (`cores/amiga_pr` static platform, slot ABI `0x52325002`, DDR4-split layout). `N64_R2` compiles into the `core_slot` PR partition via `cores/n64_pr/build.py`.
+The static pins, PLLs, HPS bridge, DDR4 controllers, and DisplayPort scanout live in [replay_common](https://github.com/FPGAArcade/replay_common) (`r2-amiga-aga` branch, `cores/amiga_pr` static platform, slot ABI `0x52325002`, DDR4-split layout). `N64_R2` compiles into the `core_slot` PR partition via `cores/n64_pr/build.py` against a built static platform snapshot (`amiga_static.qdb` + `bundle/manifest.json`).
 
 Requires **Quartus Prime Pro 26.1** and `dtc`:
 
@@ -39,7 +39,7 @@ This compiles `rtl/r2/r2_n64_persona.sv` against the static platform's frozen QD
 
 ### Host tool (`n64_host`)
 
-`tools/r2_host/n64_host.c` is a bring-up CLI that runs on the HPS Linux side to load PIF/cartridge ROMs, control reset, inspect debug registers, and capture video. It auto-detects PR mode from the static slot ABI (`0x52325002`). Build a static AArch64 binary with:
+`tools/r2_host/n64_host.c` is a bring-up CLI that runs on the HPS Linux side to load PIF/cartridge ROMs, control reset, and inspect debug/video status registers. It auto-detects PR mode by probing the N64 `CORE_ID` (`0x4E363401`) at `+0x000` vs `+0x800`. Build a static AArch64 binary with:
 
 ```bash
 ./tools/r2_host/build.sh
@@ -54,11 +54,10 @@ n64_host status              # check PLL locks and core state
 n64_host pif pif_ntsc.bin 0  # load PIF ROM (0 = NTSC, 1 = PAL, 2 = MPAL)
 n64_host load demo.z64       # load cartridge ROM and set SYS / ROM_SIZE
 n64_host run                 # release core reset
-n64_host live 1              # show live video on the R2 display
-n64_host shot frame.ppm      # grab a frame to a PPM file
+n64_host vstatus             # inspect VID_DMA / DisplayPort scanout status
 ```
 
-Real PIF ROMs are not included in this repository. The core's built-in PIF is only a stub; you need a real image (or a minimal one generated with `tools/r2_host/mkpif.py`). For bring-up debugging, `n64_host dbg`, `pc`, and `trace` dump the CPU PC, trace buffer, and memory mux state.
+Live DisplayPort output and frame grabs use the static platform's `R2_vid_dma` triple-buffered DDR4 framebuffer region (`core_vid_mem` at physical `0xF0400000`, 3 × 2 MiB buffers at `0xF0400000` / `0xF0600000` / `0xF0800000`). To enable live scanout, program `VID_BASE0..2` to the three buffer addresses and the `R2_fb_scanout` fallback base (`FB_BASE`) to `VID_BASE0`, then set `VID_CTRL[0]=1` (enable capture), `VID_CTRL[5]=1` (select N64 pixel clock), `VID_CTRL[6]=1` (triple-buffering), and `FB_CTRL[0]=1` + `FB_CTRL[3]=1` (enable DDR scanout with triple-buffer auto-flip). For a frame grab from Linux, read the published buffer index from `VID_STATUS[7:6]` and `mmap` the corresponding 2 MiB buffer via `/dev/mem`. Real PIF ROMs are not included in this repository. The core's built-in PIF is only a stub; you need a real image (or a minimal one generated with `tools/r2_host/mkpif.py`). For bring-up debugging, `n64_host dbg`, `pc`, and `trace` dump the CPU PC, trace buffer, and memory mux state.
 
 ## Tests
 

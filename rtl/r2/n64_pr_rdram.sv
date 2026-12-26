@@ -140,9 +140,13 @@ module n64_pr_rdram (
     wire [8:0] total_lanes  = {7'd0, cmd_out.addr[1:0]} + {1'b0, init_words};
     wire [6:0] total_lines  = 7'((total_lanes + 9'd3) >> 2);
 
-    // Next pipelined read burst size (1..4 lines) while in S_RD_ACTIVE
+    // Next pipelined read burst size (1..4 lines) while in S_RD_ACTIVE,
+    // capped at the 4 KiB page boundary (128 lines/page, AXI4 invariant)
     wire [3:0] reserved_lines = line_count + in_flight;
-    wire [2:0] next_burst     = (issue_rem_lines > 7'd4) ? 3'd4 : issue_rem_lines[2:0];
+    wire [7:0] page_rem_lines = 8'd128 - {1'b0, issue_addr[6:0]};
+    wire [2:0] page_cap       = (page_rem_lines > 8'd4) ? 3'd4 : page_rem_lines[2:0];
+    wire [2:0] rem_cap        = (issue_rem_lines > 7'd4) ? 3'd4 : issue_rem_lines[2:0];
+    wire [2:0] next_burst     = (rem_cap < page_cap) ? rem_cap : page_cap;
     wire       can_issue_rd   = (state == S_RD_ACTIVE) && !cmd_valid_r &&
                                 (issue_rem_lines != 7'd0) &&
                                 ({1'b0, reserved_lines} + {2'b0, next_burst} <= 5'd8);

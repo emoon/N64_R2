@@ -31,6 +31,7 @@ struct PipelinedHramHarness {
     int max_in_flight = 0;
 
     void enqueue_read(uint32_t line, uint32_t len) {
+        check(((line & 0x7Fu) + len) < 128u, "burst crossed 4 KiB page boundary");
         const int nlines = static_cast<int>(len) + 1;
         const int prev_ready = rsp_q.empty() ? 0 : rsp_q.back().ready_at + 1;
         const int first_ready = std::max(hram_cycle + 25, prev_ready);
@@ -124,6 +125,9 @@ int main(int argc, char** argv) {
     const int mem_cycles = h.read_burst(16, 160);
     check(h.max_in_flight >= 5, "n64_pr_rdram did not pipeline multiple 4-line bursts");
     check(mem_cycles <= 260, "n64_pr_rdram 160-word burst exceeded pipelined latency budget");
+    // Unaligned 16-word (4-line) read starting at line 0x7F (byte 0xFE0) must split at 4 KiB
+    h.read_burst(0x7F * 4, 16);
+    h.read_burst(0x7E * 4 + 1, 16);
     std::printf("PASS: n64_pr_rdram_pipe (160 words in %d clk_mem cycles, max_in_flight=%d)\n",
                 mem_cycles, h.max_in_flight);
     return 0;

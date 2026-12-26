@@ -19,10 +19,10 @@ Hard EMIF calibration on Bank 3B is handled automatically by the static platform
 
 ## Register interface
 
-In unified PR mode, static slot freeze/control registers live at LW `+0x1000..+0x10FF` (`0x20001000`, ABI `0x52325002`) and the N64 persona's control registers live at LW `+0x1800` (`0x20001800`). `n64_host` auto-detects PR mode from the slot ABI. The exact offsets and bit definitions are maintained in the RTL headers:
+In unified PR mode, static slot freeze/control registers live at LW `+0x1000..+0x10FF` (`0x20001000`, ABI `0x52325002`) and the N64 persona's control registers live at LW `+0x1800` (`0x20001800`). `n64_host` auto-detects PR mode by probing `CORE_ID` (`0x4E363401`) at `+0x000` vs `+0x800`. The exact offsets and bit definitions are maintained in the RTL headers:
 
 - **Core control, status, PIF, debug (`0x00`–`0x3F`, `0x60`)** — `rtl/r2/r2_n64_pkg.sv` (write protocol documented in `rtl/r2/r2_n64_regs.sv`).
-- **Video DMA / scanout** — Owned by the static platform's `R2_vid_dma` (`VID_CTRL[5] = 1` selects `i_clk_n64_vid` 48.682 MHz) and `R2_fb_scanout`.
+- **Video DMA / scanout** — Owned by the static platform's `R2_vid_dma` (`VID_CTRL[5] = 1` selects `i_clk_n64_vid` 48.684 MHz) and `R2_fb_scanout`.
 
 Notes for talking to the registers directly:
 
