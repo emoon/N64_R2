@@ -145,9 +145,10 @@ architecture arch of RDP_raster is
    signal allover       : std_logic := '0';
    signal allunder      : std_logic := '0';
    signal allinval      : std_logic := '0';
-   signal last_row_y    : unsigned(11 downto 0);
-   signal tail_px       : unsigned(11 downto 0);
-   signal in_tail_px    : std_logic;
+   signal last_row_y       : unsigned(11 downto 0);
+   signal tail_px          : unsigned(11 downto 0);
+   signal in_tail_px       : std_logic;
+   signal raster_last_row_next : std_logic;
    signal unscrx        : signed(12 downto 0) := (others => '0');
    signal maxxmx        : unsigned(11 downto 0) := (others => '0');
    signal minxmx        : unsigned(11 downto 0) := (others => '0');
@@ -821,21 +822,38 @@ begin
                  unsigned(yllimit(13 downto 2));
 
    -- Tail calibration for no-sync SetEnvColor in 1C/2C (PAL N64: 1C lw=230, 2C lw=243 on 64x4 rect).
-   -- Fill mode opens at the start of the last row (PAL N64: exact 64 px / 1 row split).
-   tail_px <= to_unsigned(10, 12) when (settings_otherModes.cycleType = "00") else
+   -- To offset the 1-cycle raster_last_row register:
+   --   1C uses tail_px=11 with drawLineDone='0' (exact leading and trailing edges on DRAWLINE);
+   --   2C uses tail_px=4 on DRAWLINESTEP2 (stall_raster='0'), landing on the exact DRAWLINE phase;
+   --   Fill mode opens 1 cycle early at FBdone (or previous row's drawLineDone in FILLLINE).
+   tail_px <= to_unsigned(11, 12) when (settings_otherModes.cycleType = "00") else
               to_unsigned(4, 12);
 
    in_tail_px <= '1' when ((settings_poly.lft = '1' and line_posX + tail_px >= line_endX) or
                            (settings_poly.lft = '0' and line_posX <= line_endX + tail_px)) else
                  '0';
 
-   raster_last_row <= '1' when (loading_mode = '0' and yllimit(13) = '0' and
-                                ((settings_otherModes.cycleType = "11" and
-                                  ((linestate = LINEIDLE and startLine = '1' and allinval = '0' and allover = '0' and allunder = '0' and scissorNow = '0' and lineInfo.y >= last_row_y) or
-                                   ((linestate = FILLLINE or linestate = FILL0_EMIT) and line_posY >= last_row_y))) or
-                                 ((settings_otherModes.cycleType = "00" or settings_otherModes.cycleType = "01") and
-                                  linestate = DRAWLINE and line_posY >= last_row_y and in_tail_px = '1'))) else
-                      '0';
+   raster_last_row_next <= '1' when (loading_mode = '0' and yllimit(13) = '0' and
+                                     ((settings_otherModes.cycleType = "11" and
+                                       ((linestate = LINEIDLE and ((polystate = WAITREADRAM and FBdone = '1') or (startLine = '1' and allinval = '0' and allover = '0' and allunder = '0' and scissorNow = '0')) and lineInfo.y >= last_row_y) or
+                                        (linestate = FILLLINE and (line_posY >= last_row_y or (drawLineDone = '1' and line_posY + 1 >= last_row_y))) or
+                                        (linestate = FILL0_EMIT and line_posY >= last_row_y))) or
+                                      (settings_otherModes.cycleType = "00" and
+                                       linestate = DRAWLINE and drawLineDone = '0' and line_posY >= last_row_y and in_tail_px = '1') or
+                                      (settings_otherModes.cycleType = "01" and
+                                       linestate = DRAWLINESTEP2 and stall_raster = '0' and line_posY >= last_row_y and in_tail_px = '1'))) else
+                           '0';
+
+   process (clk1x)
+   begin
+      if rising_edge(clk1x) then
+         if (reset = '1') then
+            raster_last_row <= '0';
+         else
+            raster_last_row <= raster_last_row_next;
+         end if;
+      end if;
+   end process;
 
    drawLineDone <= '1' when (linestate = DRAWLINE and settings_otherModes.cycleType = "00" and line_posX = line_endX) else 
                    '1' when (linestate = DRAWLINE and settings_otherModes.cycleType = "01" and settings_poly.lft = '0'and line_posX = line_endX) else 

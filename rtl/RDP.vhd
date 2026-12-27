@@ -556,6 +556,16 @@ begin
             
             DPC_END                  <= ss_in(0)(47 downto 24); --(others => '0');
             memState                 <= MEMIDLE;
+            cmdDDR3copy_active       <= '0';
+            cmdRSPcopy_active        <= '0';
+            cmdDDR3copy_Addr         <= (others => '0');
+            cmdfifo_wr_1             <= '0';
+            FBRAMgrant               <= '0';
+            FBRAMZgrant              <= '0';
+            rdram_finished           <= '0';
+            sdram_finished           <= '0';
+            rdramZ_finished          <= '0';
+            sdramZ_finished          <= '0';
             
          else
             if (ce = '1') then
@@ -853,159 +863,159 @@ begin
                end if;
             end if;
          
-         end if; -- no reset
-         
-         if (cmdDDR3copy_active = '1') then
-            cmdDDR3copy_Addr <= cmdDDR3copy_Addr + 1;
-            if (cmdDDR3copy_Addr >= commandCntNext) then
-               cmdDDR3copy_active <= '0';
-            else
-               cmdDDR3copy_We     <= '1';
+            if (cmdDDR3copy_active = '1') then
+               cmdDDR3copy_Addr <= cmdDDR3copy_Addr + 1;
+               if (cmdDDR3copy_Addr >= commandCntNext) then
+                  cmdDDR3copy_active <= '0';
+               else
+                  cmdDDR3copy_We     <= '1';
+               end if;
             end if;
-         end if;
-         
-         if (RSP2RDP_done = '1') then
-            cmdRSPcopy_active <= '0';
-         end if;
-         
-         if (memState /= MEMIDLE and (TextureReqRAMreq = '1' or FBreq = '1')) then
-            error_RDPMEMMUX <= '1';
-         end if;
             
-         -- memory statemachine
-         case (memState) is
-         
-            when MEMIDLE =>
-               if (TextureReqRAMreq = '1') then
-                  memState          <= WAITTEXTUREDATA;
-                  rdram_request     <= '1';
-                  rdram_address     <= "00" & TextureReqRAMaddr;
-                  rdram_burstcount  <= to_unsigned(32, 10);
-               elsif (FBreq = '1') then
-                  memState          <= WAITFBDATA;
-                  FBoddSaved        <= FBodd;
-                  
-                  sdram_finished    <= (not wait9) or (not read9); --'0';
-                  sdramZ_finished   <= (not wait9) or (not read9); --'0';
-                  
-                  -- todo: must increase line size if games really use more than 2048 pixels in 16bit mode or 1024 pixels in 32 bit mode
-                  -- todo: fetching could be optimized to only read 1 additional word when border between words was really crossed
-                  if (settings_colorImage.FB_size = SIZE_4BIT or settings_colorImage.FB_size = SIZE_8BIT) then
-                     rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 15) / 8,9);
-                  elsif (settings_colorImage.FB_size = SIZE_16BIT) then
-                     rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 7) / 4,9);
-                  else
-                     rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 3) / 2,9);
+            if (RSP2RDP_done = '1') then
+               cmdRSPcopy_active <= '0';
+            end if;
+            
+            if (memState /= MEMIDLE and (TextureReqRAMreq = '1' or FBreq = '1')) then
+               error_RDPMEMMUX <= '1';
+            end if;
+               
+            -- memory statemachine
+            case (memState) is
+            
+               when MEMIDLE =>
+                  if (TextureReqRAMreq = '1') then
+                     memState          <= WAITTEXTUREDATA;
+                     rdram_request     <= '1';
+                     rdram_address     <= "00" & TextureReqRAMaddr;
+                     rdram_burstcount  <= to_unsigned(32, 10);
+                  elsif (FBreq = '1') then
+                     memState          <= WAITFBDATA;
+                     FBoddSaved        <= FBodd;
+                     
+                     sdram_finished    <= (not wait9) or (not read9); --'0';
+                     sdramZ_finished   <= (not wait9) or (not read9); --'0';
+                     
+                     -- todo: must increase line size if games really use more than 2048 pixels in 16bit mode or 1024 pixels in 32 bit mode
+                     -- todo: fetching could be optimized to only read 1 additional word when border between words was really crossed
+                     if (settings_colorImage.FB_size = SIZE_4BIT or settings_colorImage.FB_size = SIZE_8BIT) then
+                        rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 15) / 8,9);
+                     elsif (settings_colorImage.FB_size = SIZE_16BIT) then
+                        rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 7) / 4,9);
+                     else
+                        rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 3) / 2,9);
+                     end if;
+                     
+                     if (settings_otherModes.imageRead = '1' and settings_otherModes.cycleType /= "10") then
+                        rdram_request     <= '1';
+                        rdram_address     <= "00" & FB_req_addr(25 downto 3) & "000";
+                        rdram_finished    <= '0';
+                        FBRAMgrant        <= '0';
+                     else
+                        rdram_finished    <= '1';
+                        FBRAMgrant        <= '1';
+                        if (settings_otherModes.zCompare = '1' and settings_otherModes.cycleType /= "10") then
+                           rdram_request     <= '1';
+                           rdram_address     <= "00" & FB_reqZ_addr(25 downto 3) & "000";
+                           rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 7) / 4,9);
+                        end if;
+                     end if;
+
+                     if (settings_otherModes.zCompare = '1' and settings_otherModes.cycleType /= "10") then
+                        rdramZ_finished   <= '0';
+                        FBRAMZgrant       <= '0';
+                     else
+                        rdramZ_finished   <= '1';
+                        FBRAMZgrant       <= '1';
+                     end if;
+
+                     sdram_request     <= read9; --'1';
+                     sdram_address     <= 7x"0" & FB_req_addr(22 downto 5) & "00";
+                     sdram_burstcount  <=  '0' & to_unsigned((to_integer(FBsize) + 31) / 16,7);
+                     
+                  elsif (DPC_STATUS_freeze = '0' and cmdfifo_nearfull = '0' and commandReqData = '1' and cmdDDR3copy_active = '0' and cmdRSPcopy_active = '0' and cmdfifo_wr_1 = '0' and DPC_STATUS_dma_busy = '1') then
+                     if (DPC_CURRENT < DPC_END) then
+                        memState          <= WAITCOMMANDDATA;
+                        commandRAMMux     <= DPC_STATUS_xbus_dmem_dma;
+                        RSP2RDP_req       <= DPC_STATUS_xbus_dmem_dma;
+                        rdram_request     <= not DPC_STATUS_xbus_dmem_dma;
+                        RSP2RDP_rdaddr    <= DPC_CURRENT(11 downto 0);
+                        rdram_address     <= x"0" & DPC_CURRENT;
+                        if ((DPC_END(23 downto 3) - DPC_CURRENT(23 downto 3)) > 22) then
+                           commandCntNext    <= to_unsigned(22, 5);
+                           rdram_burstcount  <= to_unsigned(22, 10); -- max length for tri with all options on
+                        else
+                           commandCntNext    <= resize(DPC_END(23 downto 3) - DPC_CURRENT(23 downto 3), 5);
+                           rdram_burstcount  <= "00000" & resize(DPC_END(23 downto 3) - DPC_CURRENT(23 downto 3), 5);
+                        end if;
+                        -- synthesis translate_off
+                        export_command_array.addr <= x"00" & DPC_CURRENT;
+                        -- synthesis translate_on
+                     end if;
                   end if;
                   
-                  if (settings_otherModes.imageRead = '1' and settings_otherModes.cycleType /= "10") then
-                     rdram_request     <= '1';
-                     rdram_address     <= "00" & FB_req_addr(25 downto 3) & "000";
-                     rdram_finished    <= '0';
-                     FBRAMgrant        <= '0';
-                  else
-                     rdram_finished    <= '1';
-                     FBRAMgrant        <= '1';
-                     if (settings_otherModes.zCompare = '1' and settings_otherModes.cycleType /= "10") then
+               when WAITCOMMANDDATA =>
+                  if (RSP2RDP_we = '1') then
+                     memState           <= MEMIDLE;
+                     cmdRSPcopy_active  <= not RSP2RDP_done;
+                  elsif (rdram_done = '1') then
+                     memState           <= MEMIDLE;
+                     cmdDDR3copy_active <= '1';
+                     cmdDDR3copy_Addr   <= (others => '0');
+                  end if;
+                  
+               when WAITTEXTUREDATA =>
+                  if (rdram_done = '1') then
+                     TextureReqRAMReady   <= '1';
+                     memState             <= MEMIDLE;
+                  end if;            
+                  
+               when WAITFBDATA =>
+                  rdram_finished_new  := rdram_finished;
+                  sdram_finished_new  := sdram_finished;
+                  rdramZ_finished_new := rdramZ_finished;
+                  sdramZ_finished_new := sdramZ_finished;
+                  
+                  if (rdram_granted = '1' and rdram_finished = '0') then FBRAMgrant  <= '1'; end if;
+                  if (rdram_granted = '1' and rdram_finished = '1') then FBRAMZgrant <= '1'; end if;
+                  
+                  if (rdram_done = '1' and FBRAMgrant = '1' and rdram_finished = '0') then 
+                     rdram_finished_new := '1'; 
+                     if (settings_otherModes.zCompare = '1' and readZ = '1' and settings_otherModes.cycleType /= "10") then
                         rdram_request     <= '1';
                         rdram_address     <= "00" & FB_reqZ_addr(25 downto 3) & "000";
                         rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 7) / 4,9);
-                     end if;
-                  end if;
-
-                  if (settings_otherModes.zCompare = '1' and settings_otherModes.cycleType /= "10") then
-                     rdramZ_finished   <= '0';
-                     FBRAMZgrant       <= '0';
-                  else
-                     rdramZ_finished   <= '1';
-                     FBRAMZgrant       <= '1';
-                  end if;
-
-                  sdram_request     <= read9; --'1';
-                  sdram_address     <= 7x"0" & FB_req_addr(22 downto 5) & "00";
-                  sdram_burstcount  <=  '0' & to_unsigned((to_integer(FBsize) + 31) / 16,7);
-                  
-               elsif (DPC_STATUS_freeze = '0' and cmdfifo_nearfull = '0' and commandReqData = '1' and cmdDDR3copy_active = '0' and cmdRSPcopy_active = '0' and cmdfifo_wr_1 = '0' and DPC_STATUS_dma_busy = '1') then
-                  if (DPC_CURRENT < DPC_END) then
-                     memState          <= WAITCOMMANDDATA;
-                     commandRAMMux     <= DPC_STATUS_xbus_dmem_dma;
-                     RSP2RDP_req       <= DPC_STATUS_xbus_dmem_dma;
-                     rdram_request     <= not DPC_STATUS_xbus_dmem_dma;
-                     RSP2RDP_rdaddr    <= DPC_CURRENT(11 downto 0);
-                     rdram_address     <= x"0" & DPC_CURRENT;
-                     if ((DPC_END(23 downto 3) - DPC_CURRENT(23 downto 3)) > 22) then
-                        commandCntNext    <= to_unsigned(22, 5);
-                        rdram_burstcount  <= to_unsigned(22, 10); -- max length for tri with all options on
                      else
-                        commandCntNext    <= resize(DPC_END(23 downto 3) - DPC_CURRENT(23 downto 3), 5);
-                        rdram_burstcount  <= "00000" & resize(DPC_END(23 downto 3) - DPC_CURRENT(23 downto 3), 5);
+                        rdramZ_finished_new := '1';
                      end if;
-                     -- synthesis translate_off
-                     export_command_array.addr <= x"00" & DPC_CURRENT;
-                     -- synthesis translate_on
                   end if;
-               end if;
-               
-            when WAITCOMMANDDATA =>
-               if (RSP2RDP_we = '1') then
-                  memState           <= MEMIDLE;
-                  cmdRSPcopy_active  <= not RSP2RDP_done;
-               elsif (rdram_done = '1') then
-                  memState           <= MEMIDLE;
-                  cmdDDR3copy_active <= '1';
-                  cmdDDR3copy_Addr   <= (others => '0');
-               end if;
-               
-            when WAITTEXTUREDATA =>
-               if (rdram_done = '1') then
-                  TextureReqRAMReady   <= '1';
-                  memState             <= MEMIDLE;
-               end if;            
-               
-            when WAITFBDATA =>
-               rdram_finished_new  := rdram_finished;
-               sdram_finished_new  := sdram_finished;
-               rdramZ_finished_new := rdramZ_finished;
-               sdramZ_finished_new := sdramZ_finished;
-               
-               if (rdram_granted = '1' and rdram_finished = '0') then FBRAMgrant  <= '1'; end if;
-               if (rdram_granted = '1' and rdram_finished = '1') then FBRAMZgrant <= '1'; end if;
-               
-               if (rdram_done = '1' and FBRAMgrant = '1' and rdram_finished = '0') then 
-                  rdram_finished_new := '1'; 
-                  if (settings_otherModes.zCompare = '1' and readZ = '1' and settings_otherModes.cycleType /= "10") then
-                     rdram_request     <= '1';
-                     rdram_address     <= "00" & FB_reqZ_addr(25 downto 3) & "000";
-                     rdram_burstcount  <= '0' & to_unsigned((to_integer(FBsize) + 7) / 4,9);
-                  else
-                     rdramZ_finished_new := '1';
+                  if (rdram_done = '1' and FBRAMZgrant = '1') then rdramZ_finished_new := '1'; end if;
+                  
+                  if (sdram_done = '1' and FBRAM9store = '1') then 
+                     sdram_finished_new := '1'; 
+                     if ((settings_otherModes.zCompare = '1' or settings_otherModes.zUpdate = '1') and read9 = '1' and settings_otherModes.cycleType /= "10") then
+                        sdram_request     <= '1';
+                        sdram_address     <= 7x"0" & FB_reqZ_addr(22 downto 5) & "00";
+                     else
+                        sdramZ_finished_new := '1';
+                     end if;
                   end if;
-               end if;
-               if (rdram_done = '1' and FBRAMZgrant = '1') then rdramZ_finished_new := '1'; end if;
-               
-               if (sdram_done = '1' and FBRAM9store = '1') then 
-                  sdram_finished_new := '1'; 
-                  if ((settings_otherModes.zCompare = '1' or settings_otherModes.zUpdate = '1') and read9 = '1' and settings_otherModes.cycleType /= "10") then
-                     sdram_request     <= '1';
-                     sdram_address     <= 7x"0" & FB_reqZ_addr(22 downto 5) & "00";
-                  else
-                     sdramZ_finished_new := '1';
+                  
+                  if (sdram_done = '1' and FBRAM9storeZ = '1') then sdramZ_finished_new := '1'; end if;
+                  
+                  rdram_finished  <= rdram_finished_new;
+                  sdram_finished  <= sdram_finished_new;
+                  rdramZ_finished <= rdramZ_finished_new;
+                  sdramZ_finished <= sdramZ_finished_new;
+                  
+                  if (rdram_finished_new = '1' and sdram_finished_new = '1' and rdramZ_finished_new = '1' and sdramZ_finished_new = '1') then
+                     FBdone   <= '1';
+                     memState <= MEMIDLE;
                   end if;
-               end if;
-               
-               if (sdram_done = '1' and FBRAM9storeZ = '1') then sdramZ_finished_new := '1'; end if;
-               
-               rdram_finished  <= rdram_finished_new;
-               sdram_finished  <= sdram_finished_new;
-               rdramZ_finished <= rdramZ_finished_new;
-               sdramZ_finished <= sdramZ_finished_new;
-               
-               if (rdram_finished_new = '1' and sdram_finished_new = '1' and rdramZ_finished_new = '1' and sdramZ_finished_new = '1') then
-                  FBdone   <= '1';
-                  memState <= MEMIDLE;
-               end if;
+            
+            end case;
          
-         end case;
+         end if; -- no reset
 
       end if;
    end process;
@@ -1424,23 +1434,26 @@ begin
    process (clk1x)
    begin
       if rising_edge(clk1x) then
-         
-         if (sdram_granted = '1') then
-            SDRAM_fillAddr <= FBoddSaved & 7x"0";
-            if (memState = WAITFBDATA and sdram_finished = '0') then
-               FBRAM9store       <= '1';
-            elsif (memState = WAITFBDATA and sdram_finished = '1') then
-               FBRAM9storeZ      <= '1';
-            end if;
-         elsif (sdram_valid = '1') then
-            SDRAM_fillAddr(6 downto 0) <= SDRAM_fillAddr(6 downto 0) + 1;
-         end if;
-         
-         if (sdram_done = '1') then
+         if (reset = '1') then
             FBRAM9store  <= '0';
             FBRAM9storeZ <= '0';
+         else
+            if (sdram_granted = '1') then
+               SDRAM_fillAddr <= FBoddSaved & 7x"0";
+               if (memState = WAITFBDATA and sdram_finished = '0') then
+                  FBRAM9store       <= '1';
+               elsif (memState = WAITFBDATA and sdram_finished = '1') then
+                  FBRAM9storeZ      <= '1';
+               end if;
+            elsif (sdram_valid = '1') then
+               SDRAM_fillAddr(6 downto 0) <= SDRAM_fillAddr(6 downto 0) + 1;
+            end if;
+            
+            if (sdram_done = '1') then
+               FBRAM9store  <= '0';
+               FBRAM9storeZ <= '0';
+            end if;
          end if;
-         
       end if;
    end process;
 
@@ -1596,7 +1609,10 @@ begin
          fifoOut_Wr   <= '0';
          fifoOut_Din  <= pixel64BE & pixel64Addr & pixel64data;
          
-         if (fillWrite = '1') then
+         if (reset = '1') then
+            pixel64filled <= '0';
+            stall_raster  <= '0';
+         elsif (fillWrite = '1') then
          
             fifoOut_Wr   <= '1';
             fifoOut_Din(91 downto 84) <= std_logic_vector(fillBE sll to_integer(fillAddr(2 downto 0)));
@@ -1665,7 +1681,9 @@ begin
          fifoOutZ_Wr   <= '0';
          fifoOutZ_Din  <= pixel64ZBE & pixel64ZAddr & pixel64Zdata;
          
-         if (writePixelZ = '1' and writePixelAddrZ(25 downto 23) = 0) then
+         if (reset = '1') then
+            pixel64Zfilled <= '0';
+         elsif (writePixelZ = '1' and writePixelAddrZ(25 downto 23) = 0) then
          
             if (pixel64Zfilled = '0' or writePixelAddrZ(22 downto 3) /= unsigned(pixel64ZAddr)) then
                fifoOutZ_Wr    <= pixel64Zfilled and writeZ;
@@ -1721,7 +1739,9 @@ begin
          rdp9fifo_Wr   <= '0';
          rdp9fifo_Din  <= pixel9BE & pixel9Addr & pixel9data;
          
-         if (fillWrite = '1') then
+         if (reset = '1') then
+            pixel9filled <= '0';
+         elsif (fillWrite = '1') then
          
             -- assume that fill start from 4(16?) pixel aligned address. If that is not the case, old data must be read back first to prefill
          
@@ -1798,7 +1818,9 @@ begin
          rdp9fifoZ_Wr   <= '0';
          rdp9fifoZ_Din  <= pixel9ZAddr & pixel9Zdata;
          
-         if (writePixelZ = '1' and writePixelAddrZ(25 downto 23) = 0) then -- todo: move max ram check to ddr3mux
+         if (reset = '1') then
+            pixel9Zfilled <= '0';
+         elsif (writePixelZ = '1' and writePixelAddrZ(25 downto 23) = 0) then -- todo: move max ram check to ddr3mux
          
             if (pixel9Zfilled = '0' or writePixelAddrZ(22 downto 5) /= unsigned(pixel9ZAddr)) then
                pixel9Zdata   <= std_logic_vector(writePixelFBData9Z); -- must fill in old data because only 2 bits are updated, byte enable not possible

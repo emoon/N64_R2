@@ -370,6 +370,102 @@ begin
                 " pe=0x" & to_hstring(v_pe);
       end procedure;
 
+      procedure test_fill_1row_raw is
+         constant OM_NO_DITHER : std_logic_vector(23 downto 0) := x"0000C0";
+         variable cmds         : rdp_cmd_array_t(0 to 6) := (
+            rdp_cmd_set_color_image(FORMAT_RGBA, SIZE_32BIT, W - 1, FB_BASE),
+            rdp_cmd_set_scissor(0, 0, W * 4, 4),
+            rdp_cmd_set_other_modes(CYCLE_FILL or OM_NO_DITHER, x"00000000"),
+            rdp_cmd_set_fill_color(x"FFFFFFFF"),
+            rdp_cmd_fill_rect(0, 0, (W - 1) * 4, 0),
+            rdp_cmd_set_fill_color(x"FF0000FF"),
+            rdp_cmd_sync_full
+         );
+         variable px    : std_logic_vector(31 downto 0);
+         variable r_cnt : natural := 0;
+      begin
+         fill_fb(x"000000FF");
+         rdp_run_cmds(
+            clk1x, clk2x, bus_addr, bus_dataWrite, bus_read, bus_write,
+            bus_done, irq_out, CMD_BASE, cmds, "RDP_NOSYNC_FILL_1ROW_RAW", 20000
+         );
+         for i in 0 to W - 1 loop
+            px := rdp_mem_read_u32_be(FB_BASE + i * 4);
+            if px = x"FF0000FF" then
+               r_cnt := r_cnt + 1;
+            end if;
+         end loop;
+         assert r_cnt = W
+            report "RDP_NOSYNC_FILL_1ROW_RAW: expected all " & integer'image(W) &
+                   " pixels red (0xFF0000FF), got r=" & integer'image(r_cnt) &
+                   " p0=0x" & to_hstring(rdp_mem_read_u32_be(FB_BASE))
+            severity error;
+      end procedure;
+
+      procedure test_reset_mid_prim_syncfull(
+         label_str     : string;
+         use_16bpp_z   : boolean;
+         single_cycle  : boolean
+      ) is
+         constant ZB_BASE      : natural := 16#20000#;
+         constant OM_NO_DITHER : std_logic_vector(23 downto 0) := x"0000C0";
+         constant OM_Z_UPDATE  : std_logic_vector(31 downto 0) := x"00000024"; -- zSourceSel=prim, zUpdate=1
+         constant CC_ENV       : std_logic_vector(63 downto 0) := rdp_cmd_set_combine_1c(7, 7, 7, 5, 7, 7, 7, 5);
+         variable prim_cmds    : rdp_cmd_array_t(0 to 8) := (others => rdp_cmd_nop);
+         variable n            : natural := 0;
+         variable sync_only    : rdp_cmd_array_t(0 to 0) := (0 => rdp_cmd_sync_full);
+         variable saw_wr       : boolean := false;
+      begin
+         if use_16bpp_z then
+            prim_cmds(n) := rdp_cmd_set_color_image(FORMAT_RGBA, SIZE_16BIT, W - 1, FB_BASE); n := n + 1;
+            prim_cmds(n) := rdp_cmd_set_z_image(ZB_BASE); n := n + 1;
+            prim_cmds(n) := x"EE00000012340000"; n := n + 1; -- SetPrimDepth(z=0x1234, dz=0)
+            prim_cmds(n) := rdp_cmd_set_scissor(0, 0, W * 4, H * 4); n := n + 1;
+            prim_cmds(n) := rdp_cmd_set_other_modes(CYCLE_1 or OM_NO_DITHER, OM_Z_UPDATE); n := n + 1;
+         else
+            prim_cmds(n) := rdp_cmd_set_color_image(FORMAT_RGBA, SIZE_32BIT, W - 1, FB_BASE); n := n + 1;
+            prim_cmds(n) := rdp_cmd_set_scissor(0, 0, W * 4, H * 4); n := n + 1;
+            prim_cmds(n) := rdp_cmd_set_other_modes(CYCLE_1 or OM_NO_DITHER, x"00000000"); n := n + 1;
+         end if;
+         prim_cmds(n) := CC_ENV; n := n + 1;
+         prim_cmds(n) := rdp_cmd_set_env_color(x"FFFFFFFF"); n := n + 1;
+         prim_cmds(n) := rdp_cmd_fill_rect(0, 0, W * 4, H * 4); n := n + 1;
+         prim_cmds(n) := rdp_cmd_sync_full; n := n + 1;
+
+         for i in 0 to n - 1 loop
+            rdp_mem_write_u64_be(CMD_BASE + i * 8, prim_cmds(i));
+         end loop;
+         rdp_submit_cmds(
+            clk1x, clk2x, bus_addr, bus_dataWrite, bus_read, bus_write,
+            bus_done, CMD_BASE, n
+         );
+         for cyc in 0 to 2000 loop
+            rdp_tick(clk1x, clk2x, 1);
+            if fifoout_Wr = '1' then
+               saw_wr := true;
+               exit;
+            end if;
+         end loop;
+         assert saw_wr report label_str & ": expected fifoout_Wr pulse during 1C draw" severity error;
+
+         -- Assert RDP reset (mirrors Replay 2 core reset via reset_intern -> reset_out_1x)
+         -- while pixel*filled / pipeline write strobes are active mid-primitive.
+         if single_cycle then
+            reset <= '1';
+            rdp_tick(clk1x, clk2x, 1);
+            reset <= '0';
+            rdp_tick(clk1x, clk2x, 1);
+         else
+            rdp_reset(clk1x, clk2x, reset, ss_reset);
+         end if;
+
+         -- Issue a primitive-free SyncFull-only list (mirrors libdragon rspq_init)
+         rdp_run_cmds(
+            clk1x, clk2x, bus_addr, bus_dataWrite, bus_read, bus_write,
+            bus_done, irq_out, CMD_BASE, sync_only, label_str, 2000
+         );
+      end procedure;
+
       variable w_px, r_px, o_px, l_px, n_px : natural;
       variable fr, fl, lw                   : integer;
       variable p0, pe                       : std_logic_vector(31 downto 0);
@@ -425,6 +521,16 @@ begin
       assert p0 = x"FFFFFFFF" and pe = x"FFFFFFFF"
          report "RDP_NOSYNC_FILL_SYNC: expected p0=pe=0xFFFFFFFF"
          severity error;
+
+      -- 1-row fill mode: registered raster_last_row must open before the first fill write.
+      test_fill_1row_raw;
+
+      -- Core reset (reset_intern -> reset_out_1x) mid-primitive must clear pixel*filled
+      -- and pipeline write strobes (including 1-cycle reset and 16bpp+Z) so a subsequent
+      -- primitive-free SyncFull (as in libdragon rspq_init / Flipper) completes.
+      test_reset_mid_prim_syncfull("RDP_RESET_MID_PRIM_SYNCFULL_32", false, false);
+      test_reset_mid_prim_syncfull("RDP_RESET_MID_PRIM_SYNCFULL_1CYC", false, true);
+      test_reset_mid_prim_syncfull("RDP_RESET_MID_PRIM_SYNCFULL_16Z", true, true);
 
       report "tb_rdp_nosync_env: ALL TESTS PASSED";
       wait;

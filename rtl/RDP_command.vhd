@@ -76,6 +76,7 @@ architecture arch of RDP_command is
       EVALTEXTURE,
       EVALZBUFFER,
       WAITRASTER,
+      BYPASS_POP,
       WAITPIXELWRITE,
       WAITSYNCFULL
    ); 
@@ -88,6 +89,7 @@ architecture arch of RDP_command is
    
    signal CommandData      : unsigned(63 downto 0) := (others => '0');
    signal bypass_color_cmd : std_logic;
+   signal bypass_saw_done  : std_logic := '0';
    
    -- EVALTRIANGLE
    signal triCnt  : unsigned(2 downto 0);
@@ -128,7 +130,7 @@ begin
                  not cmdfifo_Empty when (state = EVALSHADE) else
                  not cmdfifo_Empty when (state = EVALTEXTURE) else
                  not cmdfifo_Empty when (state = EVALZBUFFER) else
-                 '1'               when (bypass_color_cmd = '1') else
+                 not cmdfifo_Empty when (state = BYPASS_POP) else
                  '0';
    
    commandReqData <= cmdfifo_Empty when (state = IDLE) else 
@@ -143,11 +145,11 @@ begin
    
    CommandData <= unsigned(cmdfifo_Dout);
 
-   pipe_active      <= '1' when (state = WAITRASTER) else '0';
+   pipe_active      <= '1' when (state = WAITRASTER or state = BYPASS_POP) else '0';
    cmdfifo_nonempty <= not cmdfifo_Empty;
 
    -- synthesis translate_off
-   export_command_done <= '1' when (state = EVALCOMMAND or bypass_color_cmd = '1') else '0';
+   export_command_done <= '1' when (state = EVALCOMMAND or state = BYPASS_POP) else '0';
    export_command_data <= CommandData;
    commandIsIdle       <= '1' when (state = IDLE) else '0';
    -- synthesis translate_on
@@ -164,8 +166,9 @@ begin
          
          if (reset = '1') then
             
-            state         <= IDLE;
-            cmdFifo_count <= (others => '0');
+            state           <= IDLE;
+            cmdFifo_count   <= (others => '0');
+            bypass_saw_done <= '0';
             
          else
          
@@ -713,10 +716,19 @@ begin
                         settings_envcolor.env_G  <= CommandData(23 downto 16);
                         settings_envcolor.env_R  <= CommandData(31 downto 24);
                      end if;
-                  end if;
-                  if (poly_done = '1') then
+                     bypass_saw_done <= poly_done;
+                     state           <= BYPASS_POP;
+                  elsif (poly_done = '1') then
                      state <= WAITPIXELWRITE;
                   end if;
+
+               when BYPASS_POP =>
+                  if (bypass_saw_done = '1' or poly_done = '1') then
+                     state <= WAITPIXELWRITE;
+                  else
+                     state <= WAITRASTER;
+                  end if;
+                  bypass_saw_done <= '0';
                   
                when WAITPIXELWRITE =>
                   if (pipe_busy = '0' and writePixelsDone = '1') then

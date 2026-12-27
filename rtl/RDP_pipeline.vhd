@@ -1271,6 +1271,11 @@ begin
             copyNext      <= '0';
             copyBESaved   <= (others => '0');
             copyDataSaved <= (others => '0');
+            writePixel    <= '0';
+            writePixelZ   <= '0';
+            spanPixel     <= '0';
+            spanPixelZ    <= '0';
+            copyPixelOut  <= '0';
          end if;
          
       end if;
